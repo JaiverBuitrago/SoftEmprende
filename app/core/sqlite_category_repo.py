@@ -1,110 +1,62 @@
-import sqlite3
-import sys
-from pathlib import Path
+"""Repositorio de categorías (jerarquía simple vía parent_id, Fase 1 un árbol por negocio).
+
+Comparte la conexión del UnitOfWork. Al borrar una categoría, la FK compuesta
+(business_id, category_id) ON DELETE SET NULL desvincula los productos sin
+romperlos (igual que baseline, ahora garantizado por la BD).
+"""
+
 from app.core.models import Category
 
 
 class SQLiteCategoryRepository:
-    def __init__(self, db_name: str = "products.db"):
+    def __init__(self, conn):
+        self.conn = conn
 
-        # 🔹 PyInstaller / desarrollo
-        if getattr(sys, "frozen", False):
-            base_dir = Path(sys.executable).parent
-        else:
-            base_dir = Path(__file__).resolve().parents[1]
-
-        data_dir = base_dir / "data"
-        data_dir.mkdir(exist_ok=True)
-
-        db_path = data_dir / db_name
-
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
-        self._create_table()
-
-    # ------------------------------
-    # TABLE
-    # ------------------------------
-    def _create_table(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS categories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT UNIQUE NOT NULL
-            )
-        """)
-        self.conn.commit()
-
-    # ------------------------------
-    # CREATE
-    # ------------------------------
     def add(self, category: Category) -> Category:
-        cursor = self.conn.execute(
-            "INSERT INTO categories (name) VALUES (?)",
-            (category.name,)
+        cur = self.conn.execute(
+            "INSERT INTO category (business_id, tree_id, parent_id, code, name, sort_order, is_active)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (category.business_id, category.tree_id, category.parent_id, category.code,
+             category.name, category.sort_order, int(category.is_active)),
         )
-        self.conn.commit()
-        category.id = cursor.lastrowid
+        category.id = cur.lastrowid
         return category
 
-    # ------------------------------
-    # READ
-    # ------------------------------
-    def list(self) -> list[Category]:
-        cursor = self.conn.execute(
-            "SELECT id, name FROM categories ORDER BY name"
-        )
-        return [
-            Category(id=row["id"], name=row["name"])
-            for row in cursor.fetchall()
-        ]
+    def _from_row(self, row) -> Category:
+        return Category(id=row["id"], business_id=row["business_id"], tree_id=row["tree_id"],
+                        parent_id=row["parent_id"], code=row["code"], name=row["name"],
+                        sort_order=row["sort_order"], is_active=bool(row["is_active"]))
 
-    def get_by_id(self, category_id: int) -> Category | None:
-        cursor = self.conn.execute(
-            "SELECT id, name FROM categories WHERE id = ?",
-            (category_id,)
-        )
-        row = cursor.fetchone()
-        return Category(id=row["id"], name=row["name"]) if row else None
+    def get_by_id(self, business_id: int, category_id: int) -> Category | None:
+        row = self.conn.execute(
+            "SELECT * FROM category WHERE business_id = ? AND id = ?",
+            (business_id, category_id)).fetchone()
+        return self._from_row(row) if row else None
 
-    def get_by_name(self, name: str) -> Category | None:
-        cursor = self.conn.execute(
-            "SELECT id, name FROM categories WHERE name = ?",
-            (name,)
-        )
-        row = cursor.fetchone()
-        return Category(id=row["id"], name=row["name"]) if row else None
+    def get_by_name(self, business_id: int, name: str) -> Category | None:
+        row = self.conn.execute(
+            "SELECT * FROM category WHERE business_id = ? AND name = ?",
+            (business_id, name)).fetchone()
+        return self._from_row(row) if row else None
 
-    # ------------------------------
-    # UPDATE
-    # ------------------------------
-    def update(self, category: Category):
+    def list(self, business_id: int) -> list[Category]:
+        rows = self.conn.execute(
+            "SELECT * FROM category WHERE business_id = ? ORDER BY sort_order, name",
+            (business_id,)).fetchall()
+        return [self._from_row(r) for r in rows]
+
+    def update(self, category: Category) -> Category:
         self.conn.execute(
-            "UPDATE categories SET name = ? WHERE id = ?",
-            (category.name, category.id)
+            "UPDATE category SET parent_id = ?, code = ?, name = ?, sort_order = ?, is_active = ?"
+            " WHERE business_id = ? AND id = ?",
+            (category.parent_id, category.code, category.name, category.sort_order,
+             int(category.is_active), category.business_id, category.id),
         )
-        self.conn.commit()
         return category
 
-    # ------------------------------
-    # DELETE
-    # ------------------------------
-    def delete(self, category_id: int):
-        # Quitar categoría de productos
+    def delete(self, business_id: int, category_id: int):
+        # Los productos quedan con category_id = NULL por ON DELETE SET NULL (FK compuesta)
         self.conn.execute(
-            "UPDATE products SET category_id = NULL WHERE category_id = ?",
-            (category_id,)
+            "DELETE FROM category WHERE business_id = ? AND id = ?",
+            (business_id, category_id),
         )
-
-        # Eliminar categoría
-        self.conn.execute(
-            "DELETE FROM categories WHERE id = ?",
-            (category_id,)
-        )
-
-        self.conn.commit()
-
-    # ------------------------------
-    # CLOSE
-    # ------------------------------
-    def close(self):
-        self.conn.close()

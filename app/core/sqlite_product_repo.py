@@ -1,127 +1,142 @@
-import sqlite3
-import sys
-from pathlib import Path
-from app.core.models import Product
+"""Repositorio de productos y variantes (comparte conexión del UnitOfWork).
+
+Aislamiento (requisito A): TODAS las consultas filtran por business_id y las
+FKs compuestas (business_id, ...) impiden referencias cruzadas a nivel de BD.
+"""
+
+from app.core.models import Product, ProductVariant
 
 
 class SQLiteProductRepository:
-    def __init__(self, db_name: str = "products.db"):
+    def __init__(self, conn):
+        self.conn = conn
 
-        if getattr(sys, "frozen", False):
-            base_dir = Path(sys.executable).parent
-        else:
-            base_dir = Path(__file__).resolve().parents[1]
-
-        data_dir = base_dir / "data"
-        data_dir.mkdir(exist_ok=True)
-
-        db_path = data_dir / db_name
-
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
-        self._create_table()
-
-    def _create_table(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sku TEXT UNIQUE,
-                name TEXT,
-                price REAL,
-                stock INTEGER,
-                category_id INTEGER
-            )
-        """)
-        self.conn.commit()
-
-        # 🔹 Migración simple por si la tabla ya existía sin category_id
-        cols = [row["name"] for row in self.conn.execute("PRAGMA table_info(products)")]
-        if "category_id" not in cols:
-            self.conn.execute("ALTER TABLE products ADD COLUMN category_id INTEGER")
-            self.conn.commit()
-
-    # ------------------------------
-    # CREATE
-    # ------------------------------
-    def add(self, product: Product):
-        cur = self.conn.execute("""
-            INSERT INTO products (sku, name, price, stock, category_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (
-            product.sku,
-            product.name,
-            product.price,
-            product.stock,
-            product.category_id
-        ))
-        self.conn.commit()
-
+    # ------------------------------ PRODUCT ------------------------------
+    def add_product(self, product: Product) -> Product:
+        cur = self.conn.execute(
+            "INSERT INTO product (business_id, name, kind, category_id, inventory_policy, stock_uom_id, is_active)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (product.business_id, product.name, product.kind, product.category_id,
+             product.inventory_policy, product.stock_uom_id, int(product.is_active)),
+        )
         product.id = cur.lastrowid
         return product
 
-    # ------------------------------
-    # READ
-    # ------------------------------
-    def list(self):
-        cur = self.conn.execute("SELECT * FROM products")
-        rows = cur.fetchall()
-        return [Product(**row) for row in rows]
+    def _product_from_row(self, row) -> Product:
+        return Product(id=row["id"], business_id=row["business_id"], name=row["name"],
+                       kind=row["kind"], category_id=row["category_id"],
+                       inventory_policy=row["inventory_policy"],
+                       stock_uom_id=row["stock_uom_id"], is_active=bool(row["is_active"]))
 
-    def list_by_category(self, category_id: int):
-        cur = self.conn.execute(
-            "SELECT * FROM products WHERE category_id = ?",
-            (category_id,)
+    def get_product(self, business_id: int, product_id: int) -> Product | None:
+        row = self.conn.execute(
+            "SELECT * FROM product WHERE business_id = ? AND id = ?", (business_id, product_id)).fetchone()
+        return self._product_from_row(row) if row else None
+
+    def list_products(self, business_id: int, active_only: bool = True) -> list[Product]:
+        sql = "SELECT * FROM product WHERE business_id = ?"
+        if active_only:
+            sql += " AND is_active = 1"
+        rows = self.conn.execute(sql + " ORDER BY name", (business_id,)).fetchall()
+        return [self._product_from_row(r) for r in rows]
+
+    def list_by_category(self, business_id: int, category_id: int) -> list[Product]:
+        rows = self.conn.execute(
+            "SELECT * FROM product WHERE business_id = ? AND category_id = ? ORDER BY name",
+            (business_id, category_id)).fetchall()
+        return [self._product_from_row(r) for r in rows]
+
+    def update_product(self, product: Product) -> Product:
+        self.conn.execute(
+            "UPDATE product SET name = ?, kind = ?, category_id = ?, inventory_policy = ?,"
+            " stock_uom_id = ?, is_active = ? WHERE business_id = ? AND id = ?",
+            (product.name, product.kind, product.category_id, product.inventory_policy,
+             product.stock_uom_id, int(product.is_active), product.business_id, product.id),
         )
-        rows = cur.fetchall()
-        return [Product(**row) for row in rows]
-
-    def get_by_any(self, value: str):
-        query_value = int(value) if value.isdigit() else -1
-        cur = self.conn.execute(
-            """
-            SELECT * FROM products
-            WHERE id = :id OR sku = :sku OR name LIKE :name
-            """,
-            {"id": query_value, "sku": value, "name": f"%{value}%"}
-        )
-        row = cur.fetchone()
-        return Product(**row) if row else None
-
-    # ------------------------------
-    # UPDATE
-    # ------------------------------
-    def update(self, product: Product):
-        self.conn.execute("""
-            UPDATE products
-            SET sku = ?, name = ?, price = ?, stock = ?, category_id = ?
-            WHERE id = ?
-        """, (
-            product.sku,
-            product.name,
-            product.price,
-            product.stock,
-            product.category_id,
-            product.id
-        ))
-        self.conn.commit()
         return product
 
-    def update_category(self, product_id: int, category_id: int | None):
+    def update_product_category(self, business_id: int, product_id: int, category_id: int | None):
         self.conn.execute(
-            "UPDATE products SET category_id = ? WHERE id = ?",
-            (category_id, product_id)
+            "UPDATE product SET category_id = ? WHERE business_id = ? AND id = ?",
+            (category_id, business_id, product_id),
         )
-        self.conn.commit()
 
-    # ------------------------------
-    # DELETE
-    # ------------------------------
-    def delete(self, product_id: int):
-        self.conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
-        self.conn.commit()
+    def set_product_active(self, business_id: int, product_id: int, active: bool):
+        """Borrado lógico: conserva historial (is_active=0)."""
+        self.conn.execute(
+            "UPDATE product SET is_active = ? WHERE business_id = ? AND id = ?",
+            (int(active), business_id, product_id),
+        )
 
-    # ------------------------------
-    # CLOSE
-    # ------------------------------
-    def close(self):
-        self.conn.close()
+    # ------------------------------ VARIANT ------------------------------
+    def add_variant(self, variant: ProductVariant) -> ProductVariant:
+        cur = self.conn.execute(
+            "INSERT INTO product_variant (business_id, product_id, sku, default_price, stock, is_default, is_active)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (variant.business_id, variant.product_id, variant.sku, variant.default_price,
+             variant.stock, int(variant.is_default), int(variant.is_active)),
+        )
+        variant.id = cur.lastrowid
+        return variant
+
+    def _variant_from_row(self, row) -> ProductVariant:
+        return ProductVariant(id=row["id"], business_id=row["business_id"],
+                              product_id=row["product_id"], sku=row["sku"],
+                              default_price=row["default_price"], stock=row["stock"],
+                              is_default=bool(row["is_default"]), is_active=bool(row["is_active"]))
+
+    def get_variant(self, business_id: int, variant_id: int) -> ProductVariant | None:
+        row = self.conn.execute(
+            "SELECT * FROM product_variant WHERE business_id = ? AND id = ?",
+            (business_id, variant_id)).fetchone()
+        return self._variant_from_row(row) if row else None
+
+    def get_variant_by_sku(self, business_id: int, sku: str) -> ProductVariant | None:
+        row = self.conn.execute(
+            "SELECT * FROM product_variant WHERE business_id = ? AND sku = ? AND is_active = 1",
+            (business_id, sku)).fetchone()
+        return self._variant_from_row(row) if row else None
+
+    def get_default_variant(self, business_id: int, product_id: int) -> ProductVariant | None:
+        row = self.conn.execute(
+            "SELECT * FROM product_variant WHERE business_id = ? AND product_id = ? AND is_default = 1",
+            (business_id, product_id)).fetchone()
+        return self._variant_from_row(row) if row else None
+
+    def list_variants(self, business_id: int, product_id: int) -> list[ProductVariant]:
+        rows = self.conn.execute(
+            "SELECT * FROM product_variant WHERE business_id = ? AND product_id = ? ORDER BY id",
+            (business_id, product_id)).fetchall()
+        return [self._variant_from_row(r) for r in rows]
+
+    def update_variant(self, variant: ProductVariant) -> ProductVariant:
+        self.conn.execute(
+            "UPDATE product_variant SET sku = ?, default_price = ?, stock = ?, is_default = ?, is_active = ?"
+            " WHERE business_id = ? AND id = ?",
+            (variant.sku, variant.default_price, variant.stock, int(variant.is_default),
+             int(variant.is_active), variant.business_id, variant.id),
+        )
+        return variant
+
+    def set_stock(self, business_id: int, variant_id: int, stock: int):
+        self.conn.execute(
+            "UPDATE product_variant SET stock = ? WHERE business_id = ? AND id = ?",
+            (stock, business_id, variant_id),
+        )
+
+    def decrement_stock(self, business_id: int, variant_id: int, quantity: int) -> int:
+        """Descuenta stock. Devuelve filas afectadas (1 si se aplicó)."""
+        cur = self.conn.execute(
+            "UPDATE product_variant SET stock = stock - ? WHERE business_id = ? AND id = ?",
+            (quantity, business_id, variant_id),
+        )
+        return cur.rowcount
+
+    def decrement_stock_if_available(self, business_id: int, variant_id: int, quantity: int) -> bool:
+        """Descuento condicional atómico: sólo si alcanza el stock (anti-sobreventa)."""
+        cur = self.conn.execute(
+            "UPDATE product_variant SET stock = stock - ?"
+            " WHERE business_id = ? AND id = ? AND stock >= ?",
+            (quantity, business_id, variant_id, quantity),
+        )
+        return cur.rowcount == 1

@@ -1,78 +1,162 @@
-from app.core.models import Product
+"""Servicio de productos. Todo producto simple crea su variante predeterminada
+(Decisión 4): el SKU, precio y stock viven en la variante; las ventas siempre
+referencian la variante.
+
+Precios y stock son ENTEROS (unidades mínimas / unidad base, ver scales.py).
+El stock es saldo interim de la variante en Fase 1 (Fase 3 lo migra al libro
+de movimientos sin pérdida).
+"""
+
+from app.core.models import Product, ProductVariant
+
+
+def _validate_product_fields(name: str | None, price_minor: int | None,
+                             stock: int | None, inventory_policy: str | None,
+                             current_name: str, current_price: int,
+                             current_stock: int, current_policy: str) -> tuple[str, int, int, str]:
+    """Valida el estado final del producto combinando valores existentes con
+    campos recibidos. Devuelve (nombre, precio, stock, política) ya
+    normalizados. Lanza ValueError si el estado final es inválido.
+
+    Las actualizaciones parciales son legítimas: si un campo es None se conserva
+    el valor actual. Si el estado final resultante es inválido, se rechaza TODO
+    sin modificaciones parciales en la base de datos.
+    """
+    final_name = (name.strip() if name is not None else current_name)
+    if not final_name:
+        raise ValueError("El nombre no puede estar vacío")
+
+    final_price = int(price_minor) if price_minor is not None else current_price
+    if final_price < 0:
+        raise ValueError("El precio no puede ser negativo")
+
+    final_stock = int(stock) if stock is not None else current_stock
+    if final_stock < 0:
+        raise ValueError("El stock no puede ser negativo")
+
+    final_policy = inventory_policy if inventory_policy is not None else current_policy
+    if final_policy not in ("tracked", "untracked"):
+        raise ValueError("Política de inventario inválida: use 'tracked' o 'untracked'")
+
+    return final_name, final_price, final_stock, final_policy
+
 
 class ProductService:
-    def __init__(self, repo):
-        self.repo = repo
+    def __init__(self, uow, business_id: int):
+        self.uow = uow
+        self.business_id = business_id
+        self.repo = uow.product
 
-    # ------------------------------
-    # CREATE
-    # ------------------------------
-    def create(
-        self,
-        sku: str,
-        name: str,
-        price: float,
-        stock: int = 0,
-        category_id: int | None = None
-    ):
-        product = Product(
-            id=None,
-            sku=sku,
-            name=name,
-            price=price,
-            stock=stock,
-            category_id=category_id
+    def create(self, name: str, sku: str, price_minor: int, stock: int = 0,
+               category_id: int | None = None, kind: str = "good",
+               inventory_policy: str = "tracked") -> Product:
+        """Crea producto + variante predeterminada en una transacción."""
+        if not sku or not sku.strip():
+            raise ValueError("El SKU no puede estar vacío")
+        if self.repo.get_variant_by_sku(self.business_id, sku.strip()):
+            raise ValueError(f"Ya existe un producto con SKU {sku}")
+        if category_id is not None and not self.uow.category.get_by_id(self.business_id, category_id):
+            raise ValueError("La categoría no existe en este negocio")
+        final_name, final_price, final_stock, final_policy = _validate_product_fields(
+            name, price_minor, stock, inventory_policy,
+            current_name="", current_price=0, current_stock=0, current_policy="tracked"
         )
-        return self.repo.add(product)
-
-    # ------------------------------
-    # READ
-    # ------------------------------
-    def get_all(self):
-        return self.repo.list()
-
-    def get(self, value: str):
-        product = self.repo.get_by_any(value)
-        if not product:
-            raise ValueError("Product not found")
+        with self.uow.transaction():
+            product = self.repo.add_product(Product(
+                business_id=self.business_id, name=final_name, kind=kind,
+                category_id=category_id, inventory_policy=final_policy,
+                stock_uom_id=self._default_uom_id(),
+            ))
+            self.repo.add_variant(ProductVariant(
+                business_id=self.business_id, product_id=product.id, sku=sku.strip(),
+                default_price=final_price, stock=final_stock, is_default=True,
+            ))
         return product
 
-    def get_by_category(self, category_id: int):
-        return self.repo.list_by_category(category_id)
+    def _default_uom_id(self) -> int:
+        row = self.uow.conn.execute("SELECT id FROM uom WHERE code = 'unit'").fetchone()
+        return row["id"]
 
-    # ------------------------------
-    # UPDATE
-    # ------------------------------
-    def update(
-        self,
-        product_id: int,
-        sku: str,
-        name: str,
-        price: float,
-        stock: int,
-        category_id: int | None
-    ):
-        product = self.repo.get_by_any(str(product_id))
-        if not product:
-            raise ValueError("Product not found")
+    # ------------------------------ READ ------------------------------
+    def get_all(self) -> list[Product]:
+        return self.repo.list_products(self.business_id)
 
-        product.sku = sku
-        product.name = name
-        product.price = price
-        product.stock = stock
-        product.category_id = category_id
+    def get(self, value: str) -> Product:
+        """Busca por id numérico o por SKU de su variante predeterminada."""
+        if str(value).isdigit():
+            product = self.repo.get_product(self.business_id, int(value))
+            if product:
+                return product
+        variant = self.repo.get_variant_by_sku(self.business_id, str(value))
+        if variant:
+            return self.repo.get_product(self.business_id, variant.product_id)
+        raise ValueError("Product not found")
 
-        return self.repo.update(product)
+    def get_variant(self, sku: str) -> ProductVariant:
+        variant = self.repo.get_variant_by_sku(self.business_id, str(sku))
+        if variant is None:
+            raise ValueError(f"No existe variante con SKU {sku}")
+        return variant
 
-    # 👉 helpers limpios para UI
+    def get_by_category(self, category_id: int) -> list[Product]:
+        return self.repo.list_by_category(self.business_id, category_id)
+
+    # ------------------------------ UPDATE ------------------------------
+    def update(self, product_id: int, name: str | None = None, price_minor: int | None = None,
+               stock: int | None = None, category_id: int | None = None,
+               inventory_policy: str | None = None) -> Product:
+        """Actualiza producto validando el ESTADO FINAL resultante.
+
+        Combina los valores existentes con los campos recibidos (actualizaciones
+        parciales legítimas). Si el estado final es inválido, rechaza TODO sin
+        modificaciones parciales en la base de datos.
+        """
+        with self.uow.transaction():
+            product = self.repo.get_product(self.business_id, product_id)
+            if product is None:
+                raise ValueError("Product not found")
+
+            # Obtener variante predeterminada para conocer valores actuales
+            variant = self.repo.get_default_variant(self.business_id, product_id)
+            current_price = variant.default_price if variant else 0
+            current_stock = variant.stock if variant else 0
+
+            # Validar categoría antes de combinar (si se recibe nueva categoría)
+            if category_id is not None:
+                if not self.uow.category.get_by_id(self.business_id, category_id):
+                    raise ValueError("La categoría no existe en este negocio")
+
+            # Validar estado final combinando valores existentes con recibidos
+            final_name, final_price, final_stock, final_policy = _validate_product_fields(
+                name, price_minor, stock, inventory_policy,
+                current_name=product.name,
+                current_price=current_price,
+                current_stock=current_stock,
+                current_policy=product.inventory_policy,
+            )
+
+            # Aplicar cambios solo si todo es válido (sin modificaciones parciales)
+            product.name = final_name
+            product.inventory_policy = final_policy
+            if category_id is not None:
+                product.category_id = category_id
+            self.repo.update_product(product)
+
+            if variant is not None:
+                variant.default_price = final_price
+                variant.stock = final_stock
+                self.repo.update_variant(variant)
+
+        return product
+
     def assign_category(self, product_id: int, category_id: int):
-        self.repo.update_category(product_id, category_id)
+        self.repo.update_product_category(self.business_id, product_id, category_id)
 
     def remove_category(self, product_id: int):
-        self.repo.update_category(product_id, None)
+        self.repo.update_product_category(self.business_id, product_id, None)
 
-    # ------------------------------
-    # DELETE
-    # ------------------------------
-    def delete(self, product_id: int):
-        return self.repo.delete(product_id)
+    # ------------------------------ DELETE (lógico) ------------------------------
+    def deactivate(self, product_id: int):
+        """Borrado lógico reversible: is_active=0 conserva historial de ventas."""
+        with self.uow.transaction():
+            self.repo.set_product_active(self.business_id, product_id, False)

@@ -1,64 +1,87 @@
-import sqlite3
-import sys
-from pathlib import Path
+"""Repositorio de ventas y detalles (comparte conexión del UnitOfWork).
+
+La atomicidad venta+detalles+stock la gobierna UnitOfWork.transaction();
+este repositorio sólo ejecuta sentencias dentro de esa conexión compartida.
+"""
+
 from datetime import datetime
+
 from app.core.models import Sale, SaleItem
 
+
 class SQLiteSaleRepository:
-    def __init__(self, db_name: str = "products.db"):
+    def __init__(self, conn):
+        self.conn = conn
 
-        # Path base (dev / exe)
-        if getattr(sys, "frozen", False):
-            base_dir = Path(sys.executable).parent
-        else:
-            base_dir = Path(__file__).resolve().parents[1]
-
-        data_dir = base_dir / "data"
-        data_dir.mkdir(exist_ok=True)
-
-        db_path = data_dir / db_name
-
-        self.conn = sqlite3.connect(db_path)
-        self.conn.row_factory = sqlite3.Row
-        self._create_tables()
-
-    def _create_tables(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS sales (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT,
-                total REAL
-            )
-        """)
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS sale_items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sale_id INTEGER,
-                product_id INTEGER,
-                quantity INTEGER,
-                unit_price REAL,
-                FOREIGN KEY (sale_id) REFERENCES sales(id)
-            )
-        """)
-        self.conn.commit()
-
-    def add_sale(self, sale: Sale):
+    def add_sale(self, sale: Sale) -> Sale:
         cur = self.conn.execute(
-            "INSERT INTO sales (date, total) VALUES (?, ?)",
-            (sale.date.isoformat(), sale.total)
+            "INSERT INTO sale (business_id, date, total, currency, idempotency_key)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (sale.business_id, sale.date.isoformat(), sale.total, sale.currency,
+             sale.idempotency_key),
         )
-        self.conn.commit()
         sale.id = cur.lastrowid
         return sale
 
-    def add_item(self, item: SaleItem):
+    def add_item(self, item: SaleItem) -> SaleItem:
         cur = self.conn.execute(
-            """
-            INSERT INTO sale_items (sale_id, product_id, quantity, unit_price)
-            VALUES (?, ?, ?, ?)
-            """,
-            (item.sale_id, item.product_id, item.quantity, item.unit_price)
+            "INSERT INTO sale_item (business_id, sale_id, variant_id, sku_snapshot, description_snapshot,"
+            " entered_quantity, entered_uom_id, conversion_factor_snapshot, stock_quantity, unit_price)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item.business_id, item.sale_id, item.variant_id, item.sku_snapshot,
+             item.description_snapshot, item.entered_quantity, item.entered_uom_id,
+             item.conversion_factor_snapshot, item.stock_quantity, item.unit_price),
         )
-        self.conn.commit()
         item.id = cur.lastrowid
         return item
+
+    def update_total(self, business_id: int, sale_id: int, total: int):
+        self.conn.execute(
+            "UPDATE sale SET total = ? WHERE business_id = ? AND id = ?",
+            (total, business_id, sale_id),
+        )
+
+    def _sale_from_row(self, row) -> Sale:
+        return Sale(id=row["id"], business_id=row["business_id"],
+                    date=datetime.fromisoformat(row["date"]), total=row["total"],
+                    currency=row["currency"], idempotency_key=row["idempotency_key"])
+
+    def get_sale(self, business_id: int, sale_id: int) -> Sale | None:
+        row = self.conn.execute(
+            "SELECT * FROM sale WHERE business_id = ? AND id = ?",
+            (business_id, sale_id)).fetchone()
+        return self._sale_from_row(row) if row else None
+
+    def find_by_idempotency_key(self, business_id: int, key: str) -> Sale | None:
+        row = self.conn.execute(
+            "SELECT * FROM sale WHERE business_id = ? AND idempotency_key = ?",
+            (business_id, key)).fetchone()
+        return self._sale_from_row(row) if row else None
+
+    def list_sales(self, business_id: int) -> list[Sale]:
+        rows = self.conn.execute(
+            "SELECT * FROM sale WHERE business_id = ? ORDER BY id", (business_id,)).fetchall()
+        return [self._sale_from_row(r) for r in rows]
+
+    def _item_from_row(self, row) -> SaleItem:
+        return SaleItem(id=row["id"], business_id=row["business_id"], sale_id=row["sale_id"],
+                        variant_id=row["variant_id"], sku_snapshot=row["sku_snapshot"],
+                        description_snapshot=row["description_snapshot"],
+                        entered_quantity=row["entered_quantity"],
+                        entered_uom_id=row["entered_uom_id"],
+                        conversion_factor_snapshot=row["conversion_factor_snapshot"],
+                        stock_quantity=row["stock_quantity"], unit_price=row["unit_price"])
+
+    def list_items(self, business_id: int, sale_id: int) -> list[SaleItem]:
+        rows = self.conn.execute(
+            "SELECT * FROM sale_item WHERE business_id = ? AND sale_id = ? ORDER BY id",
+            (business_id, sale_id)).fetchall()
+        return [self._item_from_row(r) for r in rows]
+
+    def count_sales(self, business_id: int) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) AS c FROM sale WHERE business_id = ?", (business_id,)).fetchone()["c"]
+
+    def count_items(self, business_id: int) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) AS c FROM sale_item WHERE business_id = ?", (business_id,)).fetchone()["c"]
