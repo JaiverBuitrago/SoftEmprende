@@ -25,6 +25,7 @@ Este documento contiene las normas, contexto y arquitectura del proyecto SoftEmp
 | Fase 1.6 | ✅ Completada | Remediación y restablecimiento de evidencia (3 defectos altos corregidos, 69 pruebas pasando) |
 | Fase 2 | ✅ Completada | Configuración por negocio y catálogo flexible (191 pruebas totales) |
 | Fase 3 | 🔄 En curso | Inventario trazable (opcional por capability) |
+| Sprint 3.1 | ✅ Completada | P3-01: Ubicaciones de inventario (214 pruebas totales) |
 
 **Repositorio:** https://github.com/JaiverBuitrago/SoftEmprende  
 **Último commit:** `4c1f30c` — "Fase 1.6 - Remediación y restablecimiento de evidencia"

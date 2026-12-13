@@ -827,6 +827,45 @@ V6_STATEMENTS = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# V7 — Libro de movimientos y saldos de inventario (Fase 3, Sprint 2: P3-02, P3-03)
+# ---------------------------------------------------------------------------
+V7_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS stock_ledger_entry (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        business_id INTEGER NOT NULL REFERENCES business(id) ON DELETE CASCADE,
+        date TEXT NOT NULL,
+        type TEXT NOT NULL,                    -- in, out, transfer_in, transfer_out, adjustment
+        variant_id INTEGER NOT NULL REFERENCES product_variant(id),
+        location_id INTEGER NOT NULL REFERENCES inventory_location(id),
+        quantity INTEGER NOT NULL,             -- cantidad en unidad base (QUANTITY_SCALE), positivo para entradas, negativo para salidas
+        reference TEXT,                        -- referencia externa (orden compra, orden venta, etc.)
+        user_id INTEGER,                       -- usuario que registra
+        UNIQUE (business_id, id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS stock_balance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        business_id INTEGER NOT NULL REFERENCES business(id) ON DELETE CASCADE,
+        variant_id INTEGER NOT NULL REFERENCES product_variant(id),
+        location_id INTEGER NOT NULL REFERENCES inventory_location(id),
+        quantity_reserved INTEGER NOT NULL DEFAULT 0,      -- cantidad reservada
+        quantity_available INTEGER NOT NULL DEFAULT 0,     -- cantidad disponible
+        UNIQUE (business_id, variant_id, location_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_stock_ledger_business ON stock_ledger_entry(business_id)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_ledger_variant ON stock_ledger_entry(variant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_ledger_location ON stock_ledger_entry(location_id)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_ledger_date ON stock_ledger_entry(date)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_balance_business ON stock_balance(business_id)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_balance_variant ON stock_balance(variant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_balance_location ON stock_balance(location_id)",
+]
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         version=1,
@@ -863,6 +902,12 @@ MIGRATIONS: List[Migration] = [
         name="inventory_location",
         checksum_source=_statements_checksum_source(V6_STATEMENTS),
         apply=lambda conn: [conn.execute(s) for s in V6_STATEMENTS],
+    ),
+    Migration(
+        version=7,
+        name="stock_ledger_and_balance",
+        checksum_source=_statements_checksum_source(V7_STATEMENTS),
+        apply=lambda conn: [conn.execute(s) for s in V7_STATEMENTS],
     ),
 ]
 
@@ -934,6 +979,17 @@ class MigrationRunner:
                             f"  - business_id={p['business_id']} id={p['id']} motivo={p['motivo']}"
                             for p in problems
                         )
+                    )
+
+            # Pre-validación para V7 (verificar que tablas requeridas existen)
+            if m.version == 7:
+                tables = {r["name"] for r in self.conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                required = {"inventory_location", "product_variant"}
+                missing = required - tables
+                if missing:
+                    raise MigrationError(
+                        f"Faltan tablas requeridas para V7: {missing}"
                     )
 
             checksum = _checksum(m.checksum_source)
