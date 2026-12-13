@@ -22,6 +22,8 @@ class InventorySalePolicy:
     def __init__(self, uow, business_id: int):
         self.uow = uow
         self.business_id = business_id
+        self._product_service = ProductService(uow, business_id)
+        self._location_service = InventoryLocationService(uow, business_id)
 
     def _resolve_location_and_variant(self, item: dict) -> tuple[int, int]:
         """Resuelve variant_id y location_id a partir del item de venta.
@@ -32,17 +34,11 @@ class InventorySalePolicy:
         - 'location_id': directo o 'location_code'
         - Si no hay location, usa la ubicación por defecto
         """
-        from app.core.services.product_service import ProductService
-        from app.core.services.inventory_location_service import InventoryLocationService
-
-        product_service = ProductService(self.uow, self.business_id)
-        location_service = InventoryLocationService(self.uow, self.business_id)
-
         # Resolver variante
         if "variant_id" in item:
             variant_id = item["variant_id"]
         elif "sku" in item:
-            variant = product_service.get_variant(item["sku"])
+            variant = self._product_service.get_variant(item["sku"])
             variant_id = variant.id
         else:
             raise ValueError("Item debe contener 'sku' o 'variant_id'")
@@ -51,14 +47,30 @@ class InventorySalePolicy:
         if "location_id" in item:
             location_id = item["location_id"]
         elif "location_code" in item:
-            location = location_service.get_by_code(item["location_code"])
+            location = self._location_service.get_by_code(item["location_code"])
             location_id = location.id
         else:
             # Usar ubicación por defecto
-            default_loc = location_service.get_default()
+            default_loc = self._location_service.get_default()
             location_id = default_loc.id
 
         return variant_id, location_id
+
+    @property
+    def _product_service(self):
+        """Lazy load para evitar importación circular."""
+        if not hasattr(self, '_product_service_instance'):
+            from app.core.services.product_service import ProductService
+            self._product_service_instance = ProductService(self.uow, self.business_id)
+        return self._product_service_instance
+
+    @property
+    def _location_service(self):
+        """Lazy load para evitar importación circular."""
+        if not hasattr(self, '_location_service_instance'):
+            from app.core.services.inventory_location_service import InventoryLocationService
+            self._location_service_instance = InventoryLocationService(self.uow, self.business_id)
+        return self._location_service_instance
 
     def check_availability(self, items: list[dict]) -> dict:
         """Verifica disponibilidad para una lista de items.

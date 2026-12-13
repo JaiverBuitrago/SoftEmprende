@@ -163,9 +163,14 @@ class SaleService:
                     stock_quantity = to_base_quantity(qty, factor_to_base=1)
                     if inventory_on and product.inventory_policy == "tracked":
                         # Resolver ubicación para este ítem (puede venir en el item o usar default)
-                        # Buscar location_id en el item original
+                        # Buscar location_id o location_code en el item original
                         item_dict = next((it for it in items if it.get("sku") == variant.sku or it.get("variant_id") == variant.id), {})
                         location_id = item_dict.get("location_id") or default_location_id
+                        if "location_code" in item_dict:
+                            # Resolver location_code a location_id
+                            location_service = InventoryLocationService(self.uow, self.business_id)
+                            location = location_service.get_by_code(item_dict["location_code"])
+                            location_id = location.id
                         
                         # Descuento atómico y obtención de nuevo saldo
                         balance = self.uow.stock_ledger.decrement_and_get_balance(
