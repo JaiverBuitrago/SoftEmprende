@@ -288,14 +288,14 @@ class ProductService:
                             type="in" if delta > 0 else "out",
                             variant_id=variant.id,
                             location_id=default_location.id,
-                            quantity=abs(final_stock - old_stock),
-                            reference=ref,
+                            quantity=final_stock - old_stock,  # positivo para entrada, negativo para salida
+                            reference=f"ajuste stock: {old_stock} -> {final_stock}",
                             user_id=None,
                         ))
                         # Usar force=True para permitir ajuste aunque no haya stock previo en ledger
                         self.uow.stock_ledger.adjust_balance(
                             self.business_id, variant.id, default_location.id,
-                            delta_available=delta, force=True)
+                            delta_available=final_stock - old_stock, force=True)
 
         return product
 

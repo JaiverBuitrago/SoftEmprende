@@ -173,8 +173,27 @@ class SaleService:
                         if balance is None and not force:
                             # Fallback a variant.stock si stock_ledger no tiene datos
                             if variant.stock >= qty:
-                                # Usar variant.stock como fallback: descontar y crear entrada
-                                pass  # Se procesará abajo
+                                # Usar variant.stock como fallback: descontar variant.stock y crear entrada
+                                variant.stock -= qty
+                                self.product_repo.update_variant(variant)
+                                
+                                # Registrar salida en stock_ledger
+                                self.uow.stock_ledger.add_entry(
+                                    StockLedgerEntry(
+                                        business_id=self.business_id,
+                                        date=datetime.now(timezone.utc).isoformat(),
+                                        type="out",
+                                        variant_id=variant.id,
+                                        location_id=location_id,
+                                        quantity=-qty,  # negativo para salidas
+                                        reference=f"venta:{sale.id}",
+                                        user_id=None,
+                                    ))
+                                # Ajustar saldo en stock_balance
+                                self.uow.stock_ledger.adjust_balance(
+                                    self.business_id, variant.id, location_id,
+                                    delta_available=-qty, force=force)
+                                continue
                             else:
                                 raise InsufficientStockError(
                                     f"Stock insuficiente para {product.name} (disponible 0)")

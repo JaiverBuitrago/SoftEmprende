@@ -96,7 +96,9 @@ class InventorySalePolicy:
         from app.core.services.sale_service import SaleService
 
         sale_service = SaleService(self.uow, self.business_id)
-        return sale_service.create_sale(items, force=force, idempotency_key=idempotency_key)
+        result = sale_service.create_sale(items, force=force, idempotency_key=idempotency_key)
+        
+        return result
 
     def preview_sale(self, items: list[dict]) -> dict:
         """Vista previa de venta usando inventario trazable."""

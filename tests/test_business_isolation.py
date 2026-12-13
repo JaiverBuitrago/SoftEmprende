@@ -24,8 +24,8 @@ def both_businesses(uow):
     b = svc.create_business("B S.A.S.", "B")
     CapabilityService(uow, a.id).enable("inventory")
     # B sin inventory activa a propósito
-    ProductService(uow, a.id).create(name="Coca A", sku="X-1", price_minor=to_minor_units(100), stock=5)
-    ProductService(uow, b.id).create(name="Coca B", sku="X-1", price_minor=to_minor_units(200), stock=50)
+    ProductService(uow, a.id).create(name="Coca A", sku="X-1", price_minor=to_minor_units(100), stock=5, record_initial_stock=True)
+    ProductService(uow, b.id).create(name="Coca B", sku="X-1", price_minor=to_minor_units(200), stock=50, record_initial_stock=True)
     return a.id, b.id
 
 

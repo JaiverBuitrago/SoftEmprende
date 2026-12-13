@@ -42,6 +42,7 @@ def main():
         product = product_service.create(
             name="Coca Cola 1L", sku="COCA-1L",
             price_minor=to_minor_units(3500), stock=1, category_id=category.id,
+            record_initial_stock=True,
         )
         print(product, "->", product_service.get_variant("COCA-1L"))
 

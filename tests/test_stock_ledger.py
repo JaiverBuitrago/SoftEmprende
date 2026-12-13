@@ -63,7 +63,7 @@ def variant_id(product_service, location_service):
     location_service.get_default()
 
     product = product_service.create(
-        name="Producto Test", sku="TEST-001", price_minor=10000, stock=100
+        name="Producto Test", sku="TEST-001", price_minor=10000, stock=100, record_initial_stock=False
     )
     # Obtener variante default
     variant = product_service.repo.get_default_variant(product_service.business_id, product.id)
