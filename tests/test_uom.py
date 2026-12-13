@@ -281,6 +281,42 @@ class TestBaseUom:
         base2 = uom_service.repo.get_base_uom(uom_service.get_uom("mm").dimension_id)
         assert base2.code == "mm"
 
+    def test_reject_second_base_unit(self, uom_service):
+        """ALTO-2: No se puede crear una segunda unidad base en la misma dimensión."""
+        with pytest.raises(ValueError, match="ya tiene una unidad base activa"):
+            uom_service.create_uom("mass", "kg", "kg", factor_to_base=1)
+
+    def test_reject_update_base_to_non_base(self, uom_service):
+        """ALTO-2: No se puede cambiar una unidad base a no base."""
+        g = uom_service.get_uom("g")
+        with pytest.raises(ValueError, match="No se puede cambiar una unidad base"):
+            uom_service.update_uom(g.id, factor_to_base=1000)
+
+    def test_reject_non_base_to_base(self, uom_service):
+        """ALTO-2: No se puede crear otra unidad base si ya existe una."""
+        uom_service.create_uom("mass", "ton", "t", factor_to_base=1000000)
+        with pytest.raises(ValueError, match="ya tiene una unidad base activa"):
+            uom_service.update_uom(uom_service.get_uom("ton").id, factor_to_base=1)
+
+    def test_reject_deactivate_base_unit(self, uom_service):
+        """ALTO-2: No se puede desactivar la unidad base."""
+        with pytest.raises(ValueError, match="No se puede desactivar la unidad base"):
+            uom_service.deactivate_uom(uom_service.get_uom("g").id)
+
+    def test_reject_activate_second_base(self, uom_service):
+        """ALTO-2: No se puede activar una segunda base."""
+        # Crear una unidad inactiva con factor_to_base=1
+        from app.core.models import Uom
+        # Primero crear una unidad normal
+        uom_service.create_uom("mass", "lb", "lb", factor_to_base=454)
+        lb = uom_service.get_uom("lb")
+        # Desactivarla
+        uom_service.deactivate_uom(lb.id)
+        # Cambiar a factor_to_base=1 (simulando intentar hacerla base)
+        # Esto debería fallar porque g ya es base
+        with pytest.raises(ValueError, match="ya tiene una unidad base activa"):
+            uom_service.update_uom(lb.id, factor_to_base=1, is_active=True)
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

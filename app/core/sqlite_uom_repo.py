@@ -17,7 +17,14 @@ class SQLiteUomRepository:
             "INSERT OR IGNORE INTO uom_dimension (code) VALUES (?)",
             (dimension.code,),
         )
-        dimension.id = cur.lastrowid
+        if cur.rowcount > 0:
+            dimension.id = cur.lastrowid
+        else:
+            # Ya existe, obtener el id
+            row = self.conn.execute(
+                "SELECT id FROM uom_dimension WHERE code = ?", (dimension.code,)
+            ).fetchone()
+            dimension.id = row["id"] if row else None
         return dimension
 
     def get_dimension(self, dimension_id: int) -> UomDimension | None:
@@ -153,6 +160,10 @@ class SQLiteUomRepository:
         if from_uom.dimension_id != to_uom.dimension_id:
             raise ValueError("No se puede convertir entre dimensiones distintas")
 
+        # Conversión identidad: misma UoM
+        if from_uom_id == to_uom_id:
+            return quantity
+
         # Convertir a unidad base
         qty_in_base = quantity * from_uom.factor_to_base
         # Convertir a UoM destino (usar división exacta para preservar fracción)
@@ -191,3 +202,18 @@ class SQLiteUomRepository:
             rounding_increment=row["rounding_increment"],
             allow_fraction=bool(row["allow_fraction"]), is_active=bool(row["is_active"]),
         )
+
+    def has_active_base_uom(self, dimension_id: int) -> bool:
+        """Verifica si ya existe una unidad base activa (factor_to_base=1) en la dimensión."""
+        row = self.conn.execute(
+            "SELECT 1 FROM uom WHERE dimension_id = ? AND factor_to_base = 1 AND is_active = 1 LIMIT 1",
+            (dimension_id,)
+        ).fetchone()
+        return row is not None
+
+    def create_unique_base_uom_index(self):
+        """Crea índice único para asegurar una sola base activa por dimensión."""
+        self.conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_uom_unique_base 
+            ON uom(dimension_id) WHERE factor_to_base = 1 AND is_active = 1
+        """)

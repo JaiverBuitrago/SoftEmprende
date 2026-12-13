@@ -176,28 +176,10 @@ V1_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_sale_item_variant ON sale_item(variant_id)",
     # Semillas de catálogo global (UoM) y definición de capacidad 'inventory'
     "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('count')",
-    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('mass')",
-    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('volume')",
-    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('length')",
     """
     INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
                                rounding_increment, allow_fraction, is_active)
     SELECT id, 'unit', 'u', 1, 1, 0, 1 FROM uom_dimension WHERE code = 'count'
-    """,
-    """
-    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
-                               rounding_increment, allow_fraction, is_active)
-    SELECT id, 'g', 'g', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'mass'
-    """,
-    """
-    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
-                               rounding_increment, allow_fraction, is_active)
-    SELECT id, 'ml', 'ml', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'volume'
-    """,
-    """
-    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
-                               rounding_increment, allow_fraction, is_active)
-    SELECT id, 'mm', 'mm', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'length'
     """,
     """
     INSERT OR IGNORE INTO capability_definition (capability_id, version, dependencies, default_values)
@@ -489,6 +471,51 @@ def _apply_v3_configuration(conn: sqlite3.Connection) -> dict:
     return applied
 
 
+# ---------------------------------------------------------------------------
+# V4 — Dimensiones y UoM estándar (mass, volume, length + g, ml, mm)
+# ---------------------------------------------------------------------------
+V4_STATEMENTS = [
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('mass')",
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('volume')",
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('length')",
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'g', 'g', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'mass'
+    """,
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'ml', 'ml', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'volume'
+    """,
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'mm', 'mm', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'length'
+    """,
+    # Índice único para asegurar una sola base activa por dimensión
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_uom_unique_base ON uom(dimension_id) WHERE factor_to_base = 1 AND is_active = 1",
+]
+
+
+def _apply_v4_standard_dimensions(conn: sqlite3.Connection) -> dict:
+    """Dimensiones y UoM estándar: mass/g, volume/ml, length/mm.
+
+    No destructiva: INSERT OR IGNORE.
+    """
+    applied = {"dimensions": 0, "uoms": 0}
+    for stmt in V4_STATEMENTS:
+        conn.execute(stmt)
+    # Contar qué se aplicó
+    dims = {r["code"] for r in conn.execute(
+        "SELECT code FROM uom_dimension WHERE code IN ('mass','volume','length')")}
+    applied["dimensions"] = len(dims)
+    uoms = {r["code"] for r in conn.execute(
+        "SELECT code FROM uom WHERE code IN ('g','ml','mm')")}
+    applied["uoms"] = len(uoms)
+    return applied
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         version=1,
@@ -507,6 +534,12 @@ MIGRATIONS: List[Migration] = [
         name="configuration_by_business",
         checksum_source=_statements_checksum_source(V3_STATEMENTS),
         apply=lambda conn: [conn.execute(s) for s in V3_STATEMENTS],
+    ),
+    Migration(
+        version=4,
+        name="standard_dimensions_and_uoms",
+        checksum_source=_statements_checksum_source(V4_STATEMENTS),
+        apply=lambda conn: [conn.execute(s) for s in V4_STATEMENTS],
     ),
 ]
 
