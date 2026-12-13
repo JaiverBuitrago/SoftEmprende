@@ -23,7 +23,8 @@ Este documento contiene las normas, contexto y arquitectura del proyecto SoftEmp
 | Fase 1 | ✅ Completada | Fundamentos: UnitOfWork, FKs, aislamiento, migraciones, configuración por negocio (69 pruebas) |
 | Fase 1.5 | ✅ Completada | Validación adversarial independiente (PLAN_ADVERSARIAL.md, RESULTADOS_QA_ADVERSARIAL.md, AUDITORIA_CODE_REVIEW.md) |
 | Fase 1.6 | ✅ Completada | Remediación y restablecimiento de evidencia (3 defectos altos corregidos, 69 pruebas pasando) |
-| Fase 2 | 🔄 En curso | Configuración por negocio y catálogo flexible |
+| Fase 2 | ✅ Completada | Configuración por negocio y catálogo flexible (191 pruebas totales) |
+| Fase 3 | 🔄 En curso | Inventario trazable (opcional por capability) |
 
 **Repositorio:** https://github.com/JaiverBuitrago/SoftEmprende  
 **Último commit:** `4c1f30c` — "Fase 1.6 - Remediación y restablecimiento de evidencia"
@@ -36,37 +37,41 @@ Este documento contiene las normas, contexto y arquitectura del proyecto SoftEmp
 SoftEmprende/
 ├── app/
 │   ├── core/
-│   │   ├── db.py              # Conexión SQLite con PRAGMA foreign_keys=ON + busy_timeout
-│   │   ├── scales.py          # Escalas enteras: MONEY_SCALE=100, QUANTITY_SCALE=1
-│   │   ├── unit_of_work.py    # UnitOfWork con BEGIN IMMEDIATE, rollback garantizado
-│   │   ├── migrations.py      # Migraciones versionadas con checksum y backup
-│   │   ├── models.py          # Entidades de dominio (Business, Product, ProductVariant, Category, UoM, Sale, SaleItem...)
+│   │   ├── db.py                      # Conexión SQLite con PRAGMA foreign_keys=ON + busy_timeout
+│   │   ├── scales.py                  # Escalas enteras: MONEY_SCALE=100, QUANTITY_SCALE=1
+│   │   ├── unit_of_work.py            # UnitOfWork con BEGIN IMMEDIATE, rollback garantizado
+│   │   ├── migrations.py              # Migraciones versionadas (V1-V5) con checksum y backup
+│   │   ├── models.py                  # Entidades de dominio (Business, Product, ProductVariant, Category, UoM, Sale, SaleItem...)
 │   │   ├── sqlite_business_repo.py
 │   │   ├── sqlite_capability_repo.py
-│   │   ├── sqlite_category_repo.py
-│   │   ├── sqlite_product_repo.py
+│   │   ├── sqlite_category_repo.py    # CTEs recursivas: get_tree, get_ancestors, get_descendants, get_path, get_depth, is_descendant_of
+│   │   ├── sqlite_product_repo.py     # add_variant, set_variant_active
 │   │   ├── sqlite_sale_repo.py
+│   │   ├── sqlite_setting_repo.py     # setting_definition, business_setting
+│   │   ├── sqlite_uom_repo.py         # UoM con conversiones enteras
 │   │   └── services/
 │   │       ├── business_service.py
 │   │       ├── capability_service.py
-│   │       ├── product_service.py  (update() valida estado final)
-│   │       ├── category_service.py
-│   │       └── sale_service.py   (negocio activo dentro de transacción)
+│   │       ├── product_service.py     # create, update (estado final), add_variant, set_default_variant, deactivate/activate_variant
+│   │       ├── category_service.py    # create, move_category (ciclos, max_depth), delete, CTE queries
+│   │       ├── sale_service.py        # negocio activo dentro de transacción
+│   │       ├── configuration_service.py  # setting_definition, business_setting
+│   │       └── uom_service.py         # dimensiones, UoM, conversiones enteras
 │   ├── data/
 │   ├── sync/
-│   ├── ui/                    # Sin implementación aún (adaptador futuro)
+│   ├── ui/                            # Sin implementación aún (adaptador futuro)
 │   └── utils/
-├── tests/                     # Pruebas de regresión Fase 1 (69 pruebas)
-├── fase15/                    # Pruebas adversariales sobre fase1 original
+├── tests/                             # 191 pruebas (69 regresión + 122 Fase 2)
+├── fase15/                            # Pruebas adversariales sobre fase1 original
 ├── docs/
-│   └── MIGRACIONES.md         # Procedimiento de migración expandir→migrar→contraer
+│   └── MIGRACIONES.md                 # Procedimiento de migración expandir→migrar→contraer
 ├── INFORME_TECNICO_FASE0.md
 ├── INFORME_FINAL_FASE1_5.md
 ├── AUDITORIA_CODE_REVIEW.md
 ├── PLAN_ADVERSARIAL.md
 ├── ESPECIFICACIONES_FASE16.md
 ├── RESULTADOS_QA_ADVERSARIAL.md
-└── AGENTS.md                  # Este documento
+└── AGENTS.md                          # Este documento
 ```
 
 ---
@@ -103,6 +108,8 @@ SoftEmprende/
 | `business` | id, legal_name, display_name, base_currency, timezone, is_active, created_at |
 | `capability_definition` | capability_id, version, dependencies, default_values |
 | `business_capability` | business_id, capability_id, enabled, changed_at, change_reason |
+| `setting_definition` | key, value_type, default_json, allowed_values_json, version, owner_capability |
+| `business_setting` | business_id, key, value_json, revision, updated_at, updated_by |
 | `product` | id, business_id, name, kind, category_id, inventory_policy, stock_uom_id, is_active |
 | `product_variant` | id, business_id, product_id, sku, default_price, stock, is_default, is_active |
 | `category` | id, business_id, tree_id, parent_id, code, name, sort_order, is_active |
@@ -111,6 +118,13 @@ SoftEmprende/
 | `sale` | id, business_id, date, total, currency, idempotency_key |
 | `sale_item` | id, business_id, sale_id, variant_id, sku_snapshot, description_snapshot, entered_quantity, stock_quantity, unit_price |
 
+**Entidades planificadas Fase 3 (inventario trazable):**
+| Entidad | Campos clave |
+|---------|-------------|
+| `inventory_location` | id, business_id, name, code, address, is_active |
+| `stock_ledger_entry` | id, business_id, date, type, variant_id, location_id, quantity, reference, user_id |
+| `stock_balance` | id, business_id, variant_id, location_id, quantity_reserved, quantity_available |
+
 ---
 
 ## 7. Cómo ejecutar pruebas
@@ -118,7 +132,7 @@ SoftEmprende/
 ```powershell
 # Desde la raíz del repositorio
 $env:PYTHONPATH="C:\Users\josep\OneDrive\Escritorio\SoftEmprende"
-python -m pytest tests -v        # Fase 1: regresión (69 pruebas)
+python -m pytest tests -v        # Suite completa (191 pruebas)
 python -m pytest fase15 -v       # Fase 1.5: adversarial sobre fase1 original
 python -m app.main               # Demo del flujo de venta
 ```
@@ -137,18 +151,18 @@ python -m app.main               # Demo del flujo de venta
 
 ---
 
-## 9. Próximos pasos (Fase 2)
+## 9. Próximos pasos (Fase 3)
 
-**Épica:** Configuración por negocio y catálogo flexible
+**Épica:** Inventario trazable (opcional por capability 'inventory')
 
 Historias pendientes:
-- P2-01: Configuración tipada por negocio (setting_definition, business_setting)
-- P2-02: Producto con variante predeterminada
-- P2-03: Unidades de medida básicas
-- P2-04: Categorías jerárquicas (parent_id + CTE)
-- P2-05: Migración de datos existentes sin pérdida
+- P3-01: `inventory_location` — Ubicaciones de inventario por negocio
+- P3-02: `stock_ledger_entry` — Libro de movimientos (entrada, salida, ajuste, transferencia)
+- P3-03: `stock_balance` — Saldos por ubicación, variante y lote/serie
+- P3-04: `InventorySalePolicy` real — Política de venta con inventario trazable
+- P3-05: Migración stock de variante → libro de movimientos (sin pérdida)
 
-**Restricción:** No iniciar Fase 2 automáticamente sin revisar primero el informe del Code Reviewer sobre fase16 y consolidar el cierre de Fase 1.6.
+**Restricción:** No iniciar Fase 3 automáticamente sin revisar primero el informe del Code Reviewer sobre Fase 2 y consolidar el cierre.
 
 ---
 
