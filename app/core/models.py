@@ -142,3 +142,54 @@ class SaleItem:
     stock_quantity: int = 0         # cantidad en unidad base de stock descontada
     unit_price: int = 0             # unidades mínimas (MONEY_SCALE)
     id: Optional[int] = None
+
+
+# ---------------------------------------------------------------------------
+# Fase 3 — Inventario trazable
+# ---------------------------------------------------------------------------
+
+@dataclass
+class InventoryLocation:
+    """Ubicación de inventario por negocio (almacén, tienda, bodega, etc.)."""
+    business_id: int
+    name: str
+    code: Optional[str] = None
+    address: Optional[str] = None
+    is_active: bool = True
+    id: Optional[int] = None
+
+
+@dataclass
+class StockLedgerEntry:
+    """Entrada en el libro de movimientos de inventario (libro mayor de stock).
+    
+    Tipos de movimiento:
+    - 'in': entrada (compra, producción, ajuste positivo)
+    - 'out': salida (venta, consumo, ajuste negativo)
+    - 'transfer_in': transferencia entrada
+    - 'transfer_out': transferencia salida
+    - 'adjustment': ajuste de inventario
+    """
+    business_id: int
+    date: datetime
+    type: str                       # in, out, transfer_in, transfer_out, adjustment
+    variant_id: int                 # referencia a product_variant
+    location_id: int                # referencia a inventory_location
+    quantity: int                   # cantidad en unidad base (QUANTITY_SCALE)
+    reference: Optional[str] = None # referencia externa (orden compra, orden venta, etc.)
+    user_id: Optional[int] = None   # usuario que registra
+    id: Optional[int] = None
+
+
+@dataclass
+class StockBalance:
+    """Saldo actual de inventario por variante y ubicación.
+    
+    Mantiene cantidades reservadas y disponibles para control de disponibilidad.
+    """
+    business_id: int
+    variant_id: int
+    location_id: int
+    quantity_reserved: int = 0      # cantidad reservada (no disponible para venta)
+    quantity_available: int = 0     # cantidad disponible = stock_total - reservado
+    id: Optional[int] = None

@@ -52,7 +52,7 @@ def test_schema_migration_table_records_versions_with_checksum(tmp_path):
         rows = conn.execute(
             "SELECT version, applied_at, checksum, execution_time_ms FROM schema_migration ORDER BY version"
         ).fetchall()
-        assert [r["version"] for r in rows] == [1, 2, 3, 4, 5]
+        assert [r["version"] for r in rows] == [1, 2, 3, 4, 5, 6]
         assert all(r["applied_at"] and r["execution_time_ms"] >= 0 for r in rows)
     finally:
         conn.close()
@@ -119,7 +119,7 @@ def test_migrate_existing_legacy_db_without_data_loss(tmp_path):
         # versiones registradas
         versions = [r["version"] for r in conn.execute(
             "SELECT version FROM schema_migration ORDER BY version")]
-        assert versions == [1, 2, 3, 4, 5]
+        assert versions == [1, 2, 3, 4, 5, 6]
     finally:
         conn.close()
 
@@ -129,7 +129,7 @@ def test_migration_is_idempotent(tmp_path):
     _make_legacy_db(path)
     migrate_db(path, backup=False)
     runner2 = migrate_db(path, backup=False)  # segunda ejecución: no-op
-    assert set(runner2.applied().keys()) == {1, 2, 3, 4, 5}
+    assert set(runner2.applied().keys()) == {1, 2, 3, 4, 5, 6}
     conn = connect(path)
     try:
         assert conn.execute("SELECT COUNT(*) c FROM product").fetchone()["c"] == 2  # no se duplicó
@@ -159,7 +159,7 @@ def test_failing_migration_rolls_back_completely(tmp_path):
         assert 99 not in versions
         assert conn.execute("SELECT COUNT(*) c FROM business WHERE legal_name='roto'").fetchone()["c"] == 0
         # la conexión sigue operativa y las migraciones válidas siguen ahí
-        assert set(versions) == {1, 2, 3, 4, 5}
+        assert set(versions) == {1, 2, 3, 4, 5, 6}
     finally:
         conn.close()
 

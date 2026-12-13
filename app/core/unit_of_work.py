@@ -40,6 +40,7 @@ class UnitOfWork:
         from app.core.sqlite_sale_repo import SQLiteSaleRepository
         from app.core.sqlite_setting_repo import SQLiteSettingRepository
         from app.core.sqlite_uom_repo import SQLiteUomRepository
+        from app.core.sqlite_inventory_location_repo import SQLiteInventoryLocationRepository
 
         self.business = SQLiteBusinessRepository(self.conn)
         self.capability = SQLiteCapabilityRepository(self.conn)
@@ -48,6 +49,7 @@ class UnitOfWork:
         self.sale = SQLiteSaleRepository(self.conn)
         self.setting = SQLiteSettingRepository(self.conn)
         self.uom = SQLiteUomRepository(self.conn)
+        self.inventory_location = SQLiteInventoryLocationRepository(self.conn)
 
     @property
     def closed(self) -> bool:

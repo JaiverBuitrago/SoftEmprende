@@ -807,6 +807,26 @@ def _apply_v5_category_hierarchy(conn: sqlite3.Connection) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# V6 — Ubicaciones de inventario (Fase 3, Sprint 1: P3-01)
+# ---------------------------------------------------------------------------
+V6_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS inventory_location (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        business_id INTEGER NOT NULL REFERENCES business(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        code TEXT,
+        address TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        UNIQUE (business_id, name),
+        UNIQUE (business_id, id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_inventory_location_business ON inventory_location(business_id)",
+]
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         version=1,
@@ -837,6 +857,12 @@ MIGRATIONS: List[Migration] = [
         name="rebuild_legacy_category_hierarchy",
         checksum_source=inspect.getsource(_apply_v5_category_hierarchy),
         apply=_apply_v5_category_hierarchy,
+    ),
+    Migration(
+        version=6,
+        name="inventory_location",
+        checksum_source=_statements_checksum_source(V6_STATEMENTS),
+        apply=lambda conn: [conn.execute(s) for s in V6_STATEMENTS],
     ),
 ]
 

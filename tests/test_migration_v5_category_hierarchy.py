@@ -111,7 +111,7 @@ class TestV5Migration:
         _make_legacy_db_with_hierarchy(path)
 
         runner = migrate_db(path, backup=False)
-        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
         # Verificar que la jerarquía se preservó - reabrir conexión
         conn = _reopen_db(path)
@@ -153,7 +153,7 @@ class TestV5Migration:
         _make_legacy_db_baseline(path)
 
         runner = migrate_db(path, backup=False)
-        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
         conn = _reopen_db(path)
         # Todas las categorías deben tener parent_id = NULL
@@ -298,7 +298,7 @@ class TestV5Migration:
         conn.close()
 
         runner = migrate_db(path, backup=False)
-        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
     def test_retry_after_fix(self, tmp_path):
         """Falla por ciclo → corregir legacy → reintento OK."""
@@ -327,7 +327,7 @@ class TestV5Migration:
 
         # Reintentar
         runner = migrate_db(path, backup=False)
-        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
     def test_idempotent_second_run(self, tmp_path):
         """Segunda ejecución no duplica ni altera parent_id."""
@@ -336,7 +336,7 @@ class TestV5Migration:
 
         migrate_db(path, backup=False)
         runner2 = migrate_db(path, backup=False)  # segunda ejecución
-        assert set(runner2.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner2.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
         # Verificar parent_id no cambiaron
         conn = _reopen_db(path)
@@ -371,7 +371,7 @@ class TestV5ExistingDB:
 
         # Migrar hasta V3 (simula BD productiva)
         runner = migrate_db(path, backup=False)
-        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5}
+        assert set(runner.applied().keys()) == {1, 2, 3, 4, 5, 6}
 
         # Verificar que V5 se aplicó correctamente
         conn = _reopen_db(path)
