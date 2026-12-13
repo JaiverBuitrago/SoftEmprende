@@ -824,6 +824,11 @@ V6_STATEMENTS = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_inventory_location_business ON inventory_location(business_id)",
+    # Semilla: ubicación por defecto para cada negocio existente
+    """
+    INSERT OR IGNORE INTO inventory_location (business_id, name, code, address, is_active)
+    SELECT id, 'Principal', 'PRINCIPAL', 'Ubicación principal por defecto', 1 FROM business
+    """,
 ]
 
 

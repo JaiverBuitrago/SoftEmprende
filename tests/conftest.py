@@ -39,7 +39,7 @@ def stocked_product(uow, business_id):
     """Negocio con inventory activa y un producto COCA-1L con stock=5."""
     CapabilityService(uow, business_id).enable("inventory", reason="setup")
     ProductService(uow, business_id).create(
-        name="Coca Cola 1L", sku="COCA-1L", price_minor=to_minor_units(3500), stock=5)
+        name="Coca Cola 1L", sku="COCA-1L", price_minor=to_minor_units(3500), stock=5, record_initial_stock=True)
     return business_id
 
 

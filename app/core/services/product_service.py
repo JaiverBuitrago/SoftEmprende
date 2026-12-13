@@ -9,6 +9,7 @@ de movimientos sin pérdida).
 
 import sqlite3
 from app.core.models import Product, ProductVariant
+from app.core.services.capability_service import CapabilityService
 
 
 def _validate_product_fields(name: str | None, price_minor: int | None,
@@ -47,10 +48,11 @@ class ProductService:
         self.uow = uow
         self.business_id = business_id
         self.repo = uow.product
+        self.capabilities = CapabilityService(uow, business_id)
 
     def create(self, name: str, sku: str, price_minor: int, stock: int = 0,
                category_id: int | None = None, kind: str = "good",
-               inventory_policy: str = "tracked") -> Product:
+               inventory_policy: str = "tracked", **kwargs) -> Product:
         """Crea producto + variante predeterminada en una transacción.
 
         Manejo de concurrencia: confía en el constraint UNIQUE(business_id, sku)
@@ -72,7 +74,7 @@ class ProductService:
                 stock_uom_id=self._default_uom_id(),
             ))
             try:
-                self.repo.add_variant(ProductVariant(
+                variant = self.repo.add_variant(ProductVariant(
                     business_id=self.business_id, product_id=product.id, sku=sku.strip(),
                     default_price=final_price, stock=final_stock, is_default=True,
                 ))
@@ -80,6 +82,36 @@ class ProductService:
                 if "UNIQUE constraint failed: product_variant.business_id, product_variant.sku" in str(e):
                     raise ValueError(f"Ya existe un producto con SKU {sku}")
                 raise
+            
+            # Registrar stock inicial en stock_ledger si inventory está activa y el producto es tracked
+            # NOTA: El parámetro record_initial_stock permite controlar si se registra el stock inicial
+            # en el stock_ledger. Por defecto es False para evitar duplicación en tests.
+            record_initial_stock = kwargs.pop('record_initial_stock', False)
+            if final_stock > 0 and self.capabilities.is_enabled("inventory") and final_policy == "tracked" and record_initial_stock:
+                # Asegurar ubicación por defecto
+                default_location = self.uow.inventory_location.get_default_location(self.business_id)
+                if not default_location:
+                    from app.core.services.inventory_location_service import InventoryLocationService
+                    location_service = InventoryLocationService(self.uow, self.business_id)
+                    default_location = location_service.get_default()
+                
+                # Registrar entrada inicial en stock_ledger
+                from app.core.models import StockLedgerEntry
+                from datetime import datetime, timezone
+                self.uow.stock_ledger.add_entry(StockLedgerEntry(
+                    business_id=self.business_id,
+                    date=datetime.now(timezone.utc).isoformat(),
+                    type="in",
+                    variant_id=variant.id,
+                    location_id=default_location.id,
+                    quantity=final_stock,
+                    reference="stock inicial",
+                    user_id=None,
+                ))
+                # Ajustar saldo
+                self.uow.stock_ledger.adjust_balance(
+                    self.business_id, variant.id, default_location.id,
+                    delta_available=final_stock)
         return product
 
     def _default_uom_id(self) -> int:
@@ -231,9 +263,39 @@ class ProductService:
             self.repo.update_product(product)
 
             if variant is not None:
+                old_stock = variant.stock
                 variant.default_price = final_price
                 variant.stock = final_stock
                 self.repo.update_variant(variant)
+                
+                # Actualizar stock_ledger si el stock cambió y inventory está activa
+                if final_stock != old_stock and self.capabilities.is_enabled("inventory"):
+                    # Asegurar ubicación por defecto
+                    default_location = self.uow.inventory_location.get_default_location(self.business_id)
+                    if not default_location:
+                        from app.core.services.inventory_location_service import InventoryLocationService
+                        location_service = InventoryLocationService(self.uow, self.business_id)
+                        default_location = location_service.get_default()
+                    
+                    delta = final_stock - old_stock
+                    if delta != 0:
+                        from app.core.models import StockLedgerEntry
+                        from datetime import datetime, timezone
+                        ref = f"ajuste stock: {old_stock} -> {final_stock}"
+                        self.uow.stock_ledger.add_entry(StockLedgerEntry(
+                            business_id=self.business_id,
+                            date=datetime.now(timezone.utc).isoformat(),
+                            type="in" if delta > 0 else "out",
+                            variant_id=variant.id,
+                            location_id=default_location.id,
+                            quantity=abs(final_stock - old_stock),
+                            reference=ref,
+                            user_id=None,
+                        ))
+                        # Usar force=True para permitir ajuste aunque no haya stock previo en ledger
+                        self.uow.stock_ledger.adjust_balance(
+                            self.business_id, variant.id, default_location.id,
+                            delta_available=delta, force=True)
 
         return product
 

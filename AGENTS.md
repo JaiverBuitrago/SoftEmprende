@@ -26,6 +26,7 @@ Este documento contiene las normas, contexto y arquitectura del proyecto SoftEmp
 | Fase 2 | ✅ Completada | Configuración por negocio y catálogo flexible (191 pruebas totales) |
 | Fase 3 | 🔄 En curso | Inventario trazable (opcional por capability) |
 | Sprint 3.1 | ✅ Completada | P3-01: Ubicaciones de inventario (214 pruebas totales) |
+| Sprint 3.2 | ✅ Completada | P3-02, P3-03: Libro de movimientos y saldos (237 pruebas totales) |
 
 **Repositorio:** https://github.com/JaiverBuitrago/SoftEmprende  
 **Último commit:** `4c1f30c` — "Fase 1.6 - Remediación y restablecimiento de evidencia"

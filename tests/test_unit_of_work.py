@@ -60,7 +60,7 @@ def test_sale_atomic_rollback_after_each_write(uow, stocked_product, monkeypatch
     target = {
         "add_sale": (uow.sale, "add_sale"),
         "add_item": (uow.sale, "add_item"),
-        "decrement_stock": (uow.product, "decrement_stock_if_available"),
+        "decrement_stock": (uow.stock_ledger, "decrement_and_get_balance"),
         "update_total": (uow.sale, "update_total"),
     }[fail_at]
     monkeypatch.setattr(target[0], target[1], boom)

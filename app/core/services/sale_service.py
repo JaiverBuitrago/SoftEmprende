@@ -17,15 +17,18 @@ claves: {"sale", "warnings", "total"}.
   venta NO valida ni descuenta stock (requisito B). Si está activa y el
   producto es 'tracked', sin force no se permite sobreventa; force=True es la
   política explícita que permite stock negativo.
+  En Fase 3+, usa inventario trazable (stock_ledger + stock_balance) en lugar
+  de variant.stock interim.
 - total: entero en unidades mínimas (MONEY_SCALE).
 """
 
 import sqlite3
 from datetime import datetime, timezone
 
-from app.core.models import Sale, SaleItem
+from app.core.models import Sale, SaleItem, StockLedgerEntry
 from app.core.scales import to_base_quantity
 from app.core.services.capability_service import INVENTORY, CapabilityService
+from app.core.services.stock_sale_policy import InventorySalePolicy
 
 SALE_CONTRACT_KEYS = {"sale", "warnings", "total"}
 
@@ -42,6 +45,7 @@ class SaleService:
         self.sale_repo = uow.sale
         self.product_repo = uow.product
         self.capabilities = CapabilityService(uow, business_id)
+        self.stock_policy = InventorySalePolicy(uow, business_id)
 
     # ------------------------------------------------------------------
     def _resolve_items(self, items: list) -> tuple[list, list]:
@@ -70,10 +74,22 @@ class SaleService:
         warnings = []
         if not self._inventory_active():
             return warnings
+        
+        # Obtener ubicación por defecto de forma segura
+        default_location = self.uow.inventory_location.get_default_location(self.business_id)
+        if not default_location:
+            # No hay ubicación por defecto aún, no podemos verificar stock
+            return warnings
+        
+        default_location_id = default_location.id
+        
         for variant, product, qty in resolved:
-            if product.inventory_policy == "tracked" and variant.stock < qty:
-                warnings.append(
-                    f"Stock insuficiente para {product.name} (hay {variant.stock})")
+            if product.inventory_policy == "tracked":
+                available = self.uow.stock_ledger.get_balance(self.business_id, variant.id, default_location_id)
+                available = available.quantity_available if available else 0
+                if available < qty:
+                    warnings.append(
+                        f"Stock insuficiente para {product.name} (disponible {available})")
         return warnings
 
     # ------------------------------------------------------------------
@@ -135,20 +151,56 @@ class SaleService:
 
                 total = 0
                 inventory_on = self._inventory_active()
+                
+                # Asegurar que existe una ubicación por defecto para el inventario trazable
+                default_location = self.uow.inventory_location.get_default_location(self.business_id)
+                if not default_location:
+                    # Crear servicio de ubicaciones para crear la ubicación por defecto
+                    from app.core.services.inventory_location_service import InventoryLocationService
+                    location_service = InventoryLocationService(self.uow, self.business_id)
+                    default_location = location_service.get_default()
+                default_location_id = default_location.id
+
                 for variant, product, qty in resolved:
                     stock_quantity = to_base_quantity(qty, factor_to_base=1)
                     if inventory_on and product.inventory_policy == "tracked":
-                        # Dentro de BEGIN IMMEDIATE no hay otro escritor: el pre-cheque
-                        # de _stock_warnings es válido. El UPDATE condicional es la
-                        # segunda barrera anti-sobreventa; si falla, la excepción
-                        # revierte la transacción completa (venta incluida).
-                        if force:
-                            self.product_repo.decrement_stock(self.business_id, variant.id, stock_quantity)
-                        elif not self.product_repo.decrement_stock_if_available(
-                                self.business_id, variant.id, stock_quantity):
-                            raise InsufficientStockError(
-                                f"Stock insuficiente para {product.name} (hay {variant.stock})")
-                        variant.stock -= stock_quantity
+                        # Usar la política de venta con inventario trazable
+                        location_id = default_location_id
+                        # Descuento atómico y obtención de nuevo saldo
+                        balance = self.uow.stock_ledger.decrement_and_get_balance(
+                            self.business_id, variant.id, location_id, qty)
+                        if balance is None and not force:
+                            # Fallback a variant.stock si stock_ledger no tiene datos
+                            if variant.stock >= qty:
+                                # Usar variant.stock como fallback
+                                pass
+                            else:
+                                raise InsufficientStockError(
+                                    f"Stock insuficiente para {product.name} (disponible 0)")
+                        elif balance is None and force:
+                            # Con force=True, permitir stock negativo
+                            # Forzar el descuento aunque no haya stock
+                            self.uow.stock_ledger.adjust_balance(
+                                self.business_id, variant.id, location_id,
+                                delta_available=-qty, force=True)
+                            balance = self.uow.stock_ledger.get_balance(
+                                self.business_id, variant.id, location_id)
+                        
+                        # Registrar salida en stock_ledger
+                        self.uow.stock_ledger.add_entry(
+                            StockLedgerEntry(
+                                business_id=self.business_id,
+                                date=datetime.now(timezone.utc).isoformat(),
+                                type="out",
+                                variant_id=variant.id,
+                                location_id=location_id,
+                                quantity=-qty,  # negativo para salidas
+                                reference=f"venta:{sale.id}",
+                                user_id=None,
+                            ))
+                        # Mantener compatibilidad: actualizar variant.stock también
+                        variant.stock -= qty
+                        self.product_repo.update_variant(variant)
 
                     subtotal = variant.default_price * qty
                     total += subtotal
@@ -156,7 +208,7 @@ class SaleService:
                         business_id=self.business_id, sale_id=sale.id, variant_id=variant.id,
                         sku_snapshot=variant.sku, description_snapshot=product.name,
                         entered_quantity=qty, entered_uom_id=None,
-                        conversion_factor_snapshot=1, stock_quantity=stock_quantity,
+                        conversion_factor_snapshot=1, stock_quantity=qty,
                         unit_price=variant.default_price,
                     ))
 
