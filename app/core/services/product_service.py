@@ -7,6 +7,7 @@ El stock es saldo interim de la variante en Fase 1 (Fase 3 lo migra al libro
 de movimientos sin pérdida).
 """
 
+import sqlite3
 from app.core.models import Product, ProductVariant
 
 
@@ -50,11 +51,14 @@ class ProductService:
     def create(self, name: str, sku: str, price_minor: int, stock: int = 0,
                category_id: int | None = None, kind: str = "good",
                inventory_policy: str = "tracked") -> Product:
-        """Crea producto + variante predeterminada en una transacción."""
+        """Crea producto + variante predeterminada en una transacción.
+
+        Manejo de concurrencia: confía en el constraint UNIQUE(business_id, sku)
+        de la BD. Si hay colisión, captura IntegrityError y lanza ValueError limpio.
+        Esto evita race conditions TOCTOU entre procesos.
+        """
         if not sku or not sku.strip():
             raise ValueError("El SKU no puede estar vacío")
-        if self.repo.get_variant_by_sku(self.business_id, sku.strip()):
-            raise ValueError(f"Ya existe un producto con SKU {sku}")
         if category_id is not None and not self.uow.category.get_by_id(self.business_id, category_id):
             raise ValueError("La categoría no existe en este negocio")
         final_name, final_price, final_stock, final_policy = _validate_product_fields(
@@ -67,10 +71,15 @@ class ProductService:
                 category_id=category_id, inventory_policy=final_policy,
                 stock_uom_id=self._default_uom_id(),
             ))
-            self.repo.add_variant(ProductVariant(
-                business_id=self.business_id, product_id=product.id, sku=sku.strip(),
-                default_price=final_price, stock=final_stock, is_default=True,
-            ))
+            try:
+                self.repo.add_variant(ProductVariant(
+                    business_id=self.business_id, product_id=product.id, sku=sku.strip(),
+                    default_price=final_price, stock=final_stock, is_default=True,
+                ))
+            except sqlite3.IntegrityError as e:
+                if "UNIQUE constraint failed: product_variant.business_id, product_variant.sku" in str(e):
+                    raise ValueError(f"Ya existe un producto con SKU {sku}")
+                raise
         return product
 
     def _default_uom_id(self) -> int:

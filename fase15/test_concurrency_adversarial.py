@@ -26,22 +26,17 @@ SCRIPT_VENTA = r"""
 import sys, os, json
 sys.path.insert(0, os.environ.get("FASE1_DIR", ""))
 from app.core.migrations import migrate_db
-from app.core.services.business_service import BusinessService
-from app.core.services.capability_service import CapabilityService
-from app.core.services.product_service import ProductService
 from app.core.services.sale_service import SaleService
 from app.core.unit_of_work import UnitOfWork
 
 db_path = sys.argv[1]
-sku = sys.argv[2]
-qty = int(sys.argv[3])
+business_id = int(sys.argv[2])
+sku = sys.argv[3]
+qty = int(sys.argv[4])
 
 uow = UnitOfWork(db_path)
 try:
-    bid = BusinessService(uow).create_business("Negocio Conc", "Conc").id
-    CapabilityService(uow, bid).enable("inventory", reason="setup")
-    ProductService(uow, bid).create(name="P", sku=sku, price_minor=1000, stock=1)
-    svc = SaleService(uow, bid)
+    svc = SaleService(uow, business_id)
     result = svc.create_sale([{"sku": sku, "quantity": qty}], force=False)
     print(json.dumps({
         "sale_id": result["sale"].id if result["sale"] else None,
@@ -53,12 +48,52 @@ finally:
 """
 
 
-def _run_venta_subprocess(db_path: str, sku: str, qty: int) -> dict:
+def _run_venta_subprocess(db_path: str, business_id: int, sku: str, qty: int) -> dict:
     """Ejecuta una venta en un subproceso independiente y devuelve su resultado JSON."""
     env = os.environ.copy()
     env["FASE1_DIR"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fase1")
     proc = subprocess.run(
-        [sys.executable, "-c", SCRIPT_VENTA, db_path, sku, str(qty)],
+        [sys.executable, "-c", SCRIPT_VENTA, db_path, str(business_id), sku, str(qty)],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Subproceso falló: {proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+SCRIPT_CREAR_PRODUCTO = r"""
+import sys, os, json
+sys.path.insert(0, os.environ.get("FASE1_DIR", ""))
+from app.core.migrations import migrate_db
+from app.core.services.product_service import ProductService
+from app.core.unit_of_work import UnitOfWork
+
+db_path = sys.argv[1]
+business_id = int(sys.argv[2])
+sku = sys.argv[3]
+name = sys.argv[4]
+price_minor = int(sys.argv[5])
+stock = int(sys.argv[6])
+
+uow = UnitOfWork(db_path)
+try:
+    svc = ProductService(uow, business_id)
+    try:
+        product = svc.create(name=name, sku=sku, price_minor=price_minor, stock=stock)
+        print(json.dumps({"product_id": product.id, "variant_id": product.default_variant_id}))
+    except Exception as e:
+        print(json.dumps({"product_id": None, "error": str(e)}))
+finally:
+    uow.close()
+"""
+
+
+def _run_crear_producto_subprocess(db_path: str, business_id: int, sku: str, name: str, price_minor: int, stock: int) -> dict:
+    """Ejecuta creación de producto en un subproceso independiente."""
+    env = os.environ.copy()
+    env["FASE1_DIR"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fase1")
+    proc = subprocess.run(
+        [sys.executable, "-c", SCRIPT_CREAR_PRODUCTO, db_path, str(business_id), sku, name, str(price_minor), str(stock)],
         capture_output=True, text=True, env=env, timeout=30,
     )
     if proc.returncode != 0:
@@ -89,8 +124,8 @@ def test_concurrent_sales_last_unit(db_path):
         uow.close()
 
     # Lanzar dos procesos concurrentes vendiendo 1 unidad cada uno
-    r1 = _run_venta_subprocess(str(db_path), "ULT-001", 1)
-    r2 = _run_venta_subprocess(str(db_path), "ULT-001", 1)
+    r1 = _run_venta_subprocess(str(db_path), bid, "ULT-001", 1)
+    r2 = _run_venta_subprocess(str(db_path), bid, "ULT-001", 1)
 
     # Verificar resultados
     sales = [r for r in (r1, r2) if r["sale_id"] is not None]
@@ -122,19 +157,35 @@ def test_concurrent_sales_last_unit(db_path):
 def test_concurrent_same_sku_insert(db_path):
     """CONC-02: Dos procesos intentan insertar el mismo SKU simultáneamente.
     Solo uno debe tener éxito; el otro debe fallar con error de duplicado."""
-    r1 = _run_venta_subprocess(str(db_path), "DUP-SKU", 1)
-    r2 = _run_venta_subprocess(str(db_path), "DUP-SKU", 1)
+    # Preparar negocio y producto base
+    uow = UnitOfWork(db_path)
+    try:
+        from app.core.services.business_service import BusinessService
+        from app.core.services.capability_service import CapabilityService
+        from app.core.services.product_service import ProductService
+        bid = BusinessService(uow).create_business("Negocio SKU", "SKU").id
+        CapabilityService(uow, bid).enable("inventory", reason="setup")
+        # NO creamos el producto aquí - el test es de inserción concurrente
+    finally:
+        uow.close()
 
-    # Al menos uno debe tener éxito (sale_id no None)
-    success = [r for r in (r1, r2) if r["sale_id"] is not None]
-    assert len(success) >= 1, "Al menos una venta debe tener éxito"
+    # Lanzar dos procesos concurrentes intentando crear producto con mismo SKU
+    # El script de venta no crea producto, así que necesitamos un script diferente
+    # Para este test, usamos un script que intenta crear el producto
+    r1 = _run_crear_producto_subprocess(str(db_path), bid, "DUP-SKU", "Producto 1", 1000, 1)
+    r2 = _run_crear_producto_subprocess(str(db_path), bid, "DUP-SKU", "Producto 2", 2000, 1)
 
-    # Verificar que no hay productos duplicados con ese SKU
+    # Al menos uno debe tener éxito
+    success = [r for r in (r1, r2) if r["product_id"] is not None]
+    assert len(success) >= 1, "Al menos un producto debe crearse"
+
+    # Verificar que no hay productos duplicados con ese SKU para este negocio
     uow = UnitOfWork(db_path)
     try:
         variants = uow.product.conn.execute(
-            "SELECT COUNT(*) AS c FROM product_variant WHERE sku = ?", ("DUP-SKU",)
+            "SELECT COUNT(*) AS c FROM product_variant WHERE business_id = ? AND sku = ?",
+            (bid, "DUP-SKU")
         ).fetchone()[0]
-        assert variants == 1, f"Se esperaba 1 variante con SKU DUP-SKU, obtuvimos {variants}"
+        assert variants == 1, f"Se esperaba 1 variante con SKU DUP-SKU para business_id={bid}, obtuvimos {variants}"
     finally:
         uow.close()

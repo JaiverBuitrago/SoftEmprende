@@ -404,6 +404,73 @@ def _statements_checksum_source(statements: List[str]) -> str:
     return "\n;\n".join(s.strip() for s in statements)
 
 
+V3_STATEMENTS = [
+    # -------------------------------------------------------------------
+    # V3 — Configuración por negocio (Fase 2, Sprint 1)
+    # -------------------------------------------------------------------
+    """
+    CREATE TABLE IF NOT EXISTS setting_definition (
+        key TEXT PRIMARY KEY,
+        value_type TEXT NOT NULL CHECK (value_type IN ('boolean', 'integer', 'decimal', 'string', 'enum', 'json')),
+        default_json TEXT NOT NULL DEFAULT 'null',
+        allowed_values_json TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        owner_capability TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS business_setting (
+        business_id INTEGER NOT NULL REFERENCES business(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT,
+        PRIMARY KEY (business_id, key)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_business_setting_business ON business_setting(business_id)",
+    # Semillas de configuración por defecto
+    """
+    INSERT OR IGNORE INTO setting_definition (key, value_type, default_json, allowed_values_json, version, owner_capability)
+    VALUES ('inventory.allow_negative_stock', 'boolean', 'false', '["true", "false"]', 1, 'inventory')
+    """,
+    """
+    INSERT OR IGNORE INTO setting_definition (key, value_type, default_json, allowed_values_json, version, owner_capability)
+    VALUES ('inventory.default_location_id', 'integer', 'null', null, 1, 'inventory')
+    """,
+    """
+    INSERT OR IGNORE INTO setting_definition (key, value_type, default_json, allowed_values_json, version, owner_capability)
+    VALUES ('sales.allow_service_products', 'boolean', 'true', '["true", "false"]', 1, 'sales')
+    """,
+    """
+    INSERT OR IGNORE INTO setting_definition (key, value_type, default_json, allowed_values_json, version, owner_capability)
+    VALUES ('catalog.max_category_depth', 'integer', '5', null, 1, 'catalog')
+    """,
+]
+
+
+def _apply_v3_configuration(conn: sqlite3.Connection) -> dict:
+    """Configuración por negocio: tablas setting_definition y business_setting.
+
+    Crea las tablas e inserta semillas por defecto. No destructiva:
+    CREATE TABLE IF NOT EXISTS e INSERT OR IGNORE.
+    """
+    applied = {"setting_definition": False, "business_setting": False}
+
+    for stmt in V3_STATEMENTS:
+        conn.execute(stmt)
+
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "setting_definition" in tables:
+        applied["setting_definition"] = True
+    if "business_setting" in tables:
+        applied["business_setting"] = True
+
+    return applied
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         version=1,
@@ -416,6 +483,12 @@ MIGRATIONS: List[Migration] = [
         name="migrate_legacy_baseline_data",
         checksum_source=inspect.getsource(_apply_v2_legacy_data),
         apply=_apply_v2_legacy_data,
+    ),
+    Migration(
+        version=3,
+        name="configuration_by_business",
+        checksum_source=_statements_checksum_source(V3_STATEMENTS),
+        apply=lambda conn: [conn.execute(s) for s in V3_STATEMENTS],
     ),
 ]
 

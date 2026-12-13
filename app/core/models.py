@@ -98,6 +98,28 @@ class ProductVariant:
 
 
 @dataclass
+class SettingDefinition:
+    """Definición tipada de una opción de configuración por negocio."""
+    key: str
+    value_type: str             # boolean, integer, decimal, string, enum, json
+    default_json: str           # JSON con el valor por defecto
+    allowed_values_json: str | None = None  # JSON con valores permitidos (para enum)
+    version: int = 1
+    owner_capability: str | None = None
+
+
+@dataclass
+class BusinessSetting:
+    """Valor de configuración para un negocio específico."""
+    business_id: int
+    key: str
+    value_json: str
+    revision: int = 1
+    updated_at: Optional[datetime] = None
+    updated_by: Optional[str] = None
+
+
+@dataclass
 class Sale:
     business_id: int
     date: datetime

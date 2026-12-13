@@ -38,12 +38,14 @@ class UnitOfWork:
         from app.core.sqlite_category_repo import SQLiteCategoryRepository
         from app.core.sqlite_product_repo import SQLiteProductRepository
         from app.core.sqlite_sale_repo import SQLiteSaleRepository
+        from app.core.sqlite_setting_repo import SQLiteSettingRepository
 
         self.business = SQLiteBusinessRepository(self.conn)
         self.capability = SQLiteCapabilityRepository(self.conn)
         self.category = SQLiteCategoryRepository(self.conn)
         self.product = SQLiteProductRepository(self.conn)
         self.sale = SQLiteSaleRepository(self.conn)
+        self.setting = SQLiteSettingRepository(self.conn)
 
     @property
     def closed(self) -> bool:
