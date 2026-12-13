@@ -516,6 +516,297 @@ def _apply_v4_standard_dimensions(conn: sqlite3.Connection) -> dict:
     return applied
 
 
+# ---------------------------------------------------------------------------
+# V5 — Reconstrucción jerarquía categorías legacy (parent_id)
+# ---------------------------------------------------------------------------
+def _validate_legacy_category_hierarchy(conn: sqlite3.Connection) -> list[dict]:
+    """Valida la jerarquía de categorías legacy ANTES de aplicar V5.
+
+    Detecta:
+    - name NULL o vacío
+    - name duplicado en legacy
+    - Auto-referencia (parent_id = id)
+    - Padre huérfano (parent_id no existe en categories)
+    - Ciclos en la jerarquía (DFS 3-colores)
+    - Profundidad > max_category_depth (setting catalog.max_category_depth, default 5)
+    - Mapeo 1:1 name legacy ↔ category nuevo (guardia unicidad por business)
+
+    Devuelve lista de problemas con {business_id, id, motivo}.
+    """
+    problems: list[dict] = []
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "categories" not in tables:
+        return problems
+
+    # Verificar si legacy tiene columna parent_id
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(categories)")}
+    has_parent = "parent_id" in cols
+    if not has_parent:
+        # Sin parent_id, todas las categorías serán raíz (comportamiento actual)
+        return problems
+
+    # Obtener business_id del negocio migrado (mismo criterio que V2: MIN(id))
+    cur = conn.execute("SELECT MIN(id) AS id FROM business")
+    row = cur.fetchone()
+    default_business_id = row["id"] if row and row["id"] is not None else None
+
+    if default_business_id is None:
+        problems.append({"business_id": None, "id": None, "motivo": "No hay negocio para mapear categorías legacy"})
+        return problems
+
+    # Obtener max_depth de configuración (V3 ya aplicada)
+    max_depth = 5
+    setting_row = conn.execute(
+        "SELECT default_json FROM setting_definition WHERE key = 'catalog.max_category_depth'"
+    ).fetchone()
+    if setting_row and setting_row["default_json"] not in (None, "null"):
+        try:
+            max_depth = int(setting_row["default_json"])
+        except (ValueError, TypeError):
+            pass
+
+    # Cargar categorías legacy
+    legacy_cats = conn.execute(
+        "SELECT id, name, parent_id FROM categories ORDER BY id"
+    ).fetchall()
+
+    # 1. name NULL o vacío
+    for cat in legacy_cats:
+        if cat["name"] is None or cat["name"].strip() == "":
+            problems.append({
+                "business_id": default_business_id,
+                "id": cat["id"],
+                "motivo": "Nombre de categoría NULL o vacío en legacy",
+            })
+
+    # 2. name duplicado
+    name_counts = {}
+    for cat in legacy_cats:
+        name = cat["name"]
+        if name:
+            name_counts[name] = name_counts.get(name, 0) + 1
+    for name, count in name_counts.items():
+        if count > 1:
+            problems.append({
+                "business_id": default_business_id,
+                "id": None,
+                "motivo": f"Nombre de categoría duplicado en legacy: '{name}' ({count} veces)",
+            })
+
+    # 3. Auto-referencia
+    for cat in legacy_cats:
+        if cat["parent_id"] is not None and cat["parent_id"] == cat["id"]:
+            problems.append({
+                "business_id": default_business_id,
+                "id": cat["id"],
+                "motivo": f"Auto-referencia: parent_id = id ({cat['id']})",
+            })
+
+    # 4. Padre huérfano (parent_id no existe en legacy categories)
+    legacy_ids = {cat["id"] for cat in legacy_cats}
+    for cat in legacy_cats:
+        if cat["parent_id"] is not None and cat["parent_id"] not in legacy_ids:
+            problems.append({
+                "business_id": default_business_id,
+                "id": cat["id"],
+                "motivo": f"Padre huérfano: parent_id={cat['parent_id']} no existe en categories legacy",
+            })
+
+    # 5. Ciclos (DFS 3-colores: 0=blanco, 1=gris, 2=negro)
+    # Construir grafo legacy (solo para parent_ids que existen en legacy)
+    graph = {cat["id"]: [] for cat in legacy_cats}
+    for cat in legacy_cats:
+        if cat["parent_id"] is not None and cat["parent_id"] in legacy_ids:
+            graph[cat["parent_id"]].append(cat["id"])
+
+    color = {cat["id"]: 0 for cat in legacy_cats}
+    cycle_path = []
+
+    def dfs(u):
+        color[u] = 1  # gris
+        cycle_path.append(u)
+        for v in graph[u]:
+            if color[v] == 0:
+                if dfs(v):
+                    return True
+            elif color[v] == 1:
+                # Ciclo detectado
+                idx = cycle_path.index(v)
+                cycle = cycle_path[idx:]
+                problems.append({
+                    "business_id": default_business_id,
+                    "id": v,
+                    "motivo": f"Ciclo en jerarquía: {' → '.join(str(x) for x in cycle)} → {v}",
+                })
+                return True
+        color[u] = 2  # negro
+        cycle_path.pop()
+        return False
+
+    for cat in legacy_cats:
+        if color[cat["id"]] == 0:
+            dfs(cat["id"])
+
+    # 6. Profundidad > max_depth
+    if not problems:  # Solo calcular si no hay errores previos
+        # Memoización de profundidad
+        depth_cache = {}
+
+        def get_depth(u):
+            if u in depth_cache:
+                return depth_cache[u]
+            cat = next((c for c in legacy_cats if c["id"] == u), None)
+            if cat is None or cat["parent_id"] is None:
+                depth_cache[u] = 1
+            else:
+                depth_cache[u] = get_depth(cat["parent_id"]) + 1
+            return depth_cache[u]
+
+        for cat in legacy_cats:
+            d = get_depth(cat["id"])
+            if d > max_depth:
+                problems.append({
+                    "business_id": default_business_id,
+                    "id": cat["id"],
+                    "motivo": f"Profundidad {d} excede max_category_depth={max_depth}",
+                })
+
+    # 7. Guardia 1:1 name legacy ↔ category nuevo (solo si V2 ya aplicó)
+    # Verificar que cada name legacy tenga exactamente 1 categoría en el negocio migrado
+    if default_business_id is not None:
+        for cat in legacy_cats:
+            if cat["name"]:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM category WHERE business_id = ? AND name = ?",
+                    (default_business_id, cat["name"])
+                ).fetchone()[0]
+                if count == 0:
+                    problems.append({
+                        "business_id": default_business_id,
+                        "id": cat["id"],
+                        "motivo": f"Sin correspondencia en nuevo esquema: name='{cat['name']}'",
+                    })
+                elif count > 1:
+                    problems.append({
+                        "business_id": default_business_id,
+                        "id": cat["id"],
+                        "motivo": f"Mapeo ambiguo: name='{cat['name']}' tiene {count} categorías en nuevo esquema",
+                    })
+
+    return problems
+
+
+def _apply_v5_category_hierarchy(conn: sqlite3.Connection) -> dict:
+    """Mapea parent_id de categories legacy → nuevo esquema.
+
+    - Usa business_id = MIN(id) (mismo criterio que V2)
+    - Mapea legacy category id → new category id via name (1:1 garantizado por V2)
+    - Orden topológico (Kahn) sobre parent_id para actualizar en orden seguro
+    - Actualiza parent_id en category (tree_id ya es business_id desde V2)
+    - Retorna trazabilidad: {categories, reparented, roots, max_depth}
+    """
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "categories" not in tables:
+        return {"migrated": False, "reason": "sin tabla legacy categories"}
+
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(categories)")}
+    has_parent = "parent_id" in cols
+    if not has_parent:
+        return {"migrated": False, "reason": "categories legacy sin parent_id"}
+
+    # business_id migrado (mismo criterio que V2)
+    cur = conn.execute("SELECT MIN(id) AS id FROM business")
+    row = cur.fetchone()
+    business_id = row["id"] if row and row["id"] is not None else None
+    if business_id is None:
+        raise MigrationError("No hay negocio para mapear categorías")
+
+    # Cargar categorías legacy
+    legacy_cats = conn.execute(
+        "SELECT id, name, parent_id FROM categories ORDER BY id"
+    ).fetchall()
+
+    # Construir mapeo legacy_id → new_id via name (V2 preserva name)
+    # V2 creó categories con name = legacy.name, así que join por name
+    legacy_id_to_new_id = {}
+    for row in conn.execute("""
+        SELECT lc.id as legacy_id, c.id as new_id
+        FROM categories lc
+        JOIN category c ON c.name = lc.name AND c.business_id = ?
+    """, (business_id,)):
+        legacy_id_to_new_id[row["legacy_id"]] = row["new_id"]
+
+    # Verificar guarda 1:1
+    for cat in legacy_cats:
+        if cat["id"] not in legacy_id_to_new_id:
+            raise MigrationError(f"Sin correspondencia para legacy_id={cat['id']} name='{cat['name']}' en nuevo esquema")
+
+    # Construir grafo legacy para orden topológico (Kahn)
+    legacy_ids = {cat["id"] for cat in legacy_cats}
+    indegree = {cat["id"]: 0 for cat in legacy_cats}
+    adj = {cat["id"]: [] for cat in legacy_cats}
+    for cat in legacy_cats:
+        if cat["parent_id"] is not None:
+            adj[cat["parent_id"]].append(cat["id"])
+            indegree[cat["id"]] += 1
+
+    # Kahn
+    queue = [cid for cid, deg in indegree.items() if deg == 0]
+    topo_order = []
+    while queue:
+        u = queue.pop(0)
+        topo_order.append(u)
+        for v in adj[u]:
+            indegree[v] -= 1
+            if indegree[v] == 0:
+                queue.append(v)
+
+    if len(topo_order) != len(legacy_ids):
+        raise MigrationError("Ciclo residual en jerarquía legacy (debería haber sido detectado en validación)")
+
+    # Actualizar parent_id en orden topológico (padres antes que hijos)
+    reparented = 0
+    roots = 0
+    max_depth = 0
+    depth_cache = {}
+
+    for legacy_id in topo_order:
+        cat = next(c for c in legacy_cats if c["id"] == legacy_id)
+        new_id = legacy_id_to_new_id[cat["id"]]
+
+        if cat["parent_id"] is not None:
+            parent_new_id = legacy_id_to_new_id[cat["parent_id"]]
+            conn.execute(
+                "UPDATE category SET parent_id = ? WHERE business_id = ? AND id = ?",
+                (parent_new_id, business_id, new_id)
+            )
+            reparented += 1
+            # Calcular profundidad
+            depth = depth_cache.get(cat["parent_id"], 0) + 1
+        else:
+            conn.execute(
+                "UPDATE category SET parent_id = NULL WHERE business_id = ? AND id = ?",
+                (business_id, new_id)
+            )
+            roots += 1
+            depth = 1
+
+        depth_cache[new_id] = depth
+        if depth > max_depth:
+            max_depth = depth
+
+    return {
+        "migrated": True,
+        "business_id": business_id,
+        "categories": len(legacy_cats),
+        "reparented": reparented,
+        "roots": roots,
+        "max_depth": max_depth,
+    }
+
+
 MIGRATIONS: List[Migration] = [
     Migration(
         version=1,
@@ -540,6 +831,12 @@ MIGRATIONS: List[Migration] = [
         name="standard_dimensions_and_uoms",
         checksum_source=_statements_checksum_source(V4_STATEMENTS),
         apply=lambda conn: [conn.execute(s) for s in V4_STATEMENTS],
+    ),
+    Migration(
+        version=5,
+        name="rebuild_legacy_category_hierarchy",
+        checksum_source=inspect.getsource(_apply_v5_category_hierarchy),
+        apply=_apply_v5_category_hierarchy,
     ),
 ]
 
@@ -589,7 +886,7 @@ class MigrationRunner:
         self._verify_applied_checksums()
         applied_now = []
         for m in self.pending():
-            # Pre-validación exclusiva para V2 (datos legacy)
+            # Pre-validación para V2 (datos legacy products/categories/sales)
             if m.version == 2:
                 problems = _validate_legacy_data(self.conn)
                 if problems:
@@ -597,6 +894,18 @@ class MigrationRunner:
                         "Datos legacy inconsistentes. Corrija antes de migrar:\n"
                         + "\n".join(
                             f"  - id={p['id']} sku={p['sku']} motivo={p['motivo']}"
+                            for p in problems
+                        )
+                    )
+
+            # Pre-validación para V5 (jerarquía categorías legacy con parent_id)
+            if m.version == 5:
+                problems = _validate_legacy_category_hierarchy(self.conn)
+                if problems:
+                    raise MigrationError(
+                        "Jerarquía legacy inconsistente. Corrija antes de migrar:\n"
+                        + "\n".join(
+                            f"  - business_id={p['business_id']} id={p['id']} motivo={p['motivo']}"
                             for p in problems
                         )
                     )
