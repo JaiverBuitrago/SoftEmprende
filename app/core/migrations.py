@@ -176,10 +176,28 @@ V1_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_sale_item_variant ON sale_item(variant_id)",
     # Semillas de catálogo global (UoM) y definición de capacidad 'inventory'
     "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('count')",
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('mass')",
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('volume')",
+    "INSERT OR IGNORE INTO uom_dimension (code) VALUES ('length')",
     """
     INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
                                rounding_increment, allow_fraction, is_active)
     SELECT id, 'unit', 'u', 1, 1, 0, 1 FROM uom_dimension WHERE code = 'count'
+    """,
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'g', 'g', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'mass'
+    """,
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'ml', 'ml', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'volume'
+    """,
+    """
+    INSERT OR IGNORE INTO uom (dimension_id, code, symbol, factor_to_base,
+                               rounding_increment, allow_fraction, is_active)
+    SELECT id, 'mm', 'mm', 1, 1, 1, 1 FROM uom_dimension WHERE code = 'length'
     """,
     """
     INSERT OR IGNORE INTO capability_definition (capability_id, version, dependencies, default_values)
