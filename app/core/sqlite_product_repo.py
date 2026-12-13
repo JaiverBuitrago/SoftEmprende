@@ -140,3 +140,10 @@ class SQLiteProductRepository:
             (quantity, business_id, variant_id, quantity),
         )
         return cur.rowcount == 1
+
+    def set_variant_active(self, business_id: int, variant_id: int, active: bool):
+        """Borrado lógico de variante: is_active=0/1 conserva historial."""
+        self.conn.execute(
+            "UPDATE product_variant SET is_active = ? WHERE business_id = ? AND id = ?",
+            (int(active), business_id, variant_id),
+        )

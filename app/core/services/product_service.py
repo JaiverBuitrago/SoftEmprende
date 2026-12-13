@@ -86,6 +86,85 @@ class ProductService:
         row = self.uow.conn.execute("SELECT id FROM uom WHERE code = 'unit'").fetchone()
         return row["id"]
 
+    # ------------------------------ VARIANT MANAGEMENT ------------------------------
+    def add_variant(self, product_id: int, sku: str, price_minor: int, stock: int = 0) -> ProductVariant:
+        """Agrega una variante adicional a un producto existente.
+
+        La nueva variante NO es predeterminada (is_default=0).
+        Valida SKU único por negocio y que el producto exista.
+        """
+        if not sku or not sku.strip():
+            raise ValueError("El SKU no puede estar vacío")
+        if self.repo.get_variant_by_sku(self.business_id, sku.strip()):
+            raise ValueError(f"Ya existe un producto con SKU {sku}")
+
+        product = self.repo.get_product(self.business_id, product_id)
+        if product is None:
+            raise ValueError("Product not found")
+
+        final_price, final_stock = int(price_minor), int(stock)
+        if final_price < 0:
+            raise ValueError("El precio no puede ser negativo")
+        if final_stock < 0:
+            raise ValueError("El stock no puede ser negativo")
+
+        with self.uow.transaction():
+            try:
+                variant = self.repo.add_variant(ProductVariant(
+                    business_id=self.business_id, product_id=product_id, sku=sku.strip(),
+                    default_price=final_price, stock=final_stock, is_default=False,
+                ))
+            except sqlite3.IntegrityError as e:
+                if "UNIQUE constraint failed: product_variant.business_id, product_variant.sku" in str(e):
+                    raise ValueError(f"Ya existe un producto con SKU {sku}")
+                raise
+        return variant
+
+    def set_default_variant(self, product_id: int, variant_id: int) -> ProductVariant:
+        """Establece una variante como predeterminada (is_default=1).
+
+        Solo una variante por producto puede ser predeterminada.
+        La variante debe existir, estar activa y pertenecer al producto.
+        """
+        with self.uow.transaction():
+            # Verificar producto existe
+            product = self.repo.get_product(self.business_id, product_id)
+            if product is None:
+                raise ValueError("Product not found")
+
+            # Verificar variante existe y pertenece al producto
+            variant = self.repo.get_variant(self.business_id, variant_id)
+            if variant is None or variant.product_id != product_id:
+                raise ValueError("La variante no pertenece a este producto")
+            if not variant.is_active:
+                raise ValueError("No se puede establecer como predeterminada una variante inactiva")
+
+            # Desactivar default actual
+            current_default = self.repo.get_default_variant(self.business_id, product_id)
+            if current_default and current_default.id != variant_id:
+                current_default.is_default = False
+                self.repo.update_variant(current_default)
+
+            # Activar nueva default
+            variant.is_default = True
+            self.repo.update_variant(variant)
+
+        return variant
+
+    def deactivate_variant(self, variant_id: int):
+        """Desactiva una variante (borrado lógico reversible)."""
+        variant = self.repo.get_variant(self.business_id, variant_id)
+        if variant is None:
+            raise ValueError("Variant not found")
+        self.repo.set_variant_active(self.business_id, variant_id, False)
+
+    def activate_variant(self, variant_id: int):
+        """Reactivar una variante desactivada."""
+        variant = self.repo.get_variant(self.business_id, variant_id)
+        if variant is None:
+            raise ValueError("Variant not found")
+        self.repo.set_variant_active(self.business_id, variant_id, True)
+
     # ------------------------------ READ ------------------------------
     def get_all(self) -> list[Product]:
         return self.repo.list_products(self.business_id)
