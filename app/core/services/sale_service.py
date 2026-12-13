@@ -28,7 +28,6 @@ from datetime import datetime, timezone
 from app.core.models import Sale, SaleItem, StockLedgerEntry
 from app.core.scales import to_base_quantity
 from app.core.services.capability_service import INVENTORY, CapabilityService
-from app.core.services.stock_sale_policy import InventorySalePolicy
 
 SALE_CONTRACT_KEYS = {"sale", "warnings", "total"}
 
@@ -45,7 +44,6 @@ class SaleService:
         self.sale_repo = uow.sale
         self.product_repo = uow.product
         self.capabilities = CapabilityService(uow, business_id)
-        self.stock_policy = InventorySalePolicy(uow, business_id)
 
     # ------------------------------------------------------------------
     def _resolve_items(self, items: list) -> tuple[list, list]:
@@ -164,16 +162,19 @@ class SaleService:
                 for variant, product, qty in resolved:
                     stock_quantity = to_base_quantity(qty, factor_to_base=1)
                     if inventory_on and product.inventory_policy == "tracked":
-                        # Usar la política de venta con inventario trazable
-                        location_id = default_location_id
+                        # Resolver ubicación para este ítem (puede venir en el item o usar default)
+                        # Buscar location_id en el item original
+                        item_dict = next((it for it in items if it.get("sku") == variant.sku or it.get("variant_id") == variant.id), {})
+                        location_id = item_dict.get("location_id") or default_location_id
+                        
                         # Descuento atómico y obtención de nuevo saldo
                         balance = self.uow.stock_ledger.decrement_and_get_balance(
                             self.business_id, variant.id, location_id, qty)
                         if balance is None and not force:
                             # Fallback a variant.stock si stock_ledger no tiene datos
                             if variant.stock >= qty:
-                                # Usar variant.stock como fallback
-                                pass
+                                # Usar variant.stock como fallback: descontar y crear entrada
+                                pass  # Se procesará abajo
                             else:
                                 raise InsufficientStockError(
                                     f"Stock insuficiente para {product.name} (disponible 0)")
@@ -198,6 +199,12 @@ class SaleService:
                                 reference=f"venta:{sale.id}",
                                 user_id=None,
                             ))
+                        # Ajustar saldo (permitir negativo si force=True)
+                        # NOTA: decrement_and_get_balance ya hizo el descuento atómico,
+                        # solo llamamos a adjust_balance con delta=0 para permitir negativo si force=True
+                        self.uow.stock_ledger.adjust_balance(
+                            self.business_id, variant.id, location_id,
+                            delta_available=0, force=force)
                         # Mantener compatibilidad: actualizar variant.stock también
                         variant.stock -= qty
                         self.product_repo.update_variant(variant)
